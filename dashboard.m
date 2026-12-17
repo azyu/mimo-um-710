@@ -49,25 +49,16 @@ static NSArray *agentsFor(NSString *environment) {
     return [data isKindOfClass:NSDictionary.class] ? orcaCounts(data[@"result"]) : nil;
 }
 
-static NSDictionary *combinedCounts(NSArray *local, NSArray *(*fetch)(NSString *), id environments) {
-    NSMutableSet *hosts = [NSMutableSet set];
-    int totals[3] = {[local[0] intValue], [local[1] intValue], [local[2] intValue]};
-    BOOL available = local != nil, partial = !local;
-    if (![environments isKindOfClass:NSArray.class]) {
-        partial = YES;
-        environments = nil;
-    }
-    for (id env in environments) {
-        NSString *selector = [env isKindOfClass:NSDictionary.class] ? env[@"id"] : nil;
-        if (![selector isKindOfClass:NSString.class] || !selector.length) {
-            partial = YES;
-            continue;
-        }
-        NSString *host = env[@"runtimeId"];
-        if (![host isKindOfClass:NSString.class] || !host.length) host = selector;
-        if ([hosts containsObject:host]) continue;
-        [hosts addObject:host];
-        NSArray *counts = fetch(selector);
+static int nextDelay(NSArray *counts, int retry) {
+    if (!counts) return MIN(120, MAX(15, retry * 2));
+    return [counts[0] intValue] || [counts[1] intValue] ? 15 : 60;
+}
+
+static NSDictionary *combinedCounts(NSDictionary *hosts, BOOL partial) {
+    int totals[3] = {0};
+    BOOL available = NO;
+    for (NSDictionary *host in hosts.allValues) {
+        NSArray *counts = host[@"counts"];
         if (!counts) {
             partial = YES;
             continue;
@@ -76,6 +67,64 @@ static NSDictionary *combinedCounts(NSArray *local, NSArray *(*fetch)(NSString *
         for (int i = 0; i < 3; i++) totals[i] += [counts[i] intValue];
     }
     return available ? @{@"partial":@(partial), @"counts":@[@(totals[0]), @(totals[1]), @(totals[2])]} : nil;
+}
+
+static NSMutableDictionary *orcaHosts;
+static BOOL incompleteList = YES;
+
+static void pollHost(NSString *selector, NSMutableDictionary *host, int retry) {
+    @synchronized (latest) {
+        if (orcaHosts[selector] != host) return;
+    }
+    NSArray *counts = agentsFor(selector);
+    @synchronized (latest) {
+        // A removed pairing can be re-added while its previous request is pending.
+        if (orcaHosts[selector] != host) return;
+        host[@"counts"] = counts;
+        latest[@"orca"] = combinedCounts(orcaHosts, incompleteList);
+    }
+    int delay = nextDelay(counts, retry);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC),
+                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        pollHost(selector, host, counts ? 0 : delay);
+    });
+}
+
+static void refreshHosts(void) {
+    id data = query(@[@"orca", @"environment", @"list", @"--json"]);
+    id result = [data isKindOfClass:NSDictionary.class] ? data[@"result"] : nil;
+    id list = [result isKindOfClass:NSDictionary.class] ? result[@"environments"] : nil;
+    BOOL partial = ![list isKindOfClass:NSArray.class];
+    NSMutableSet *selectors = [NSMutableSet setWithObject:@"local"];
+    NSMutableSet *seen = [NSMutableSet set];
+    for (id env in partial ? nil : list) {
+        NSString *selector = [env isKindOfClass:NSDictionary.class] ? env[@"id"] : nil;
+        if (![selector isKindOfClass:NSString.class] || !selector.length) {
+            partial = YES;
+            continue;
+        }
+        NSString *host = env[@"runtimeId"];
+        if (![host isKindOfClass:NSString.class] || !host.length) host = selector;
+        if ([seen containsObject:host]) continue;
+        [seen addObject:host];
+        [selectors addObject:selector];
+    }
+    @synchronized (latest) {
+        incompleteList = partial;
+        for (NSString *key in orcaHosts.allKeys)
+            if (![selectors containsObject:key]) [orcaHosts removeObjectForKey:key];
+        for (NSString *key in selectors) {
+            if (orcaHosts[key]) continue;
+            NSMutableDictionary *host = [NSMutableDictionary dictionary];
+            orcaHosts[key] = host;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                pollHost(key, host, 0);
+            });
+        }
+        latest[@"orca"] = combinedCounts(orcaHosts, partial);
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (partial ? 15 : 300) * NSEC_PER_SEC),
+                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ refreshHosts(); });
 }
 
 static NSString *condition(int code, BOOL day) {
@@ -170,19 +219,10 @@ static void poll(NSString *key, int seconds, id (^fetch)(void)) {
 
 void startDashboard(void) {
     latest = [NSMutableDictionary dictionary];
-    __block NSArray *environments;
-    __block NSTimeInterval refreshAt = 0;
-    poll(@"orca", 15, ^id{
-        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
-        if (!environments || now >= refreshAt) {
-            id data = query(@[@"orca", @"environment", @"list", @"--json"]);
-            id result = [data isKindOfClass:NSDictionary.class] ? data[@"result"] : nil;
-            id list = [result isKindOfClass:NSDictionary.class] ? result[@"environments"] : nil;
-            environments = [list isKindOfClass:NSArray.class] ? list : nil;
-            refreshAt = now + 300;
-        }
-        return combinedCounts(agentsFor(@"local"), agentsFor, environments);
-    });
+    NSMutableDictionary *local = [NSMutableDictionary dictionary];
+    orcaHosts = [@{@"local":local} mutableCopy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ pollHost(@"local", local, 0); });
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ refreshHosts(); });
     poll(@"weather", 600, ^id{
         id data = query(@[@"/usr/bin/curl", @"-q", @"-fsS", @"--max-time", @"10",
             (@"https://api.open-meteo.com/v1/forecast?" LOCATION_QUERY
@@ -297,14 +337,20 @@ void drawDashboard(void) {
     }
 }
 
-static NSArray *sampleHost(NSString *host) {
-    return [host isEqual:@"offline"] ? nil : @[@1,@2,@3];
-}
-
 void testDashboard(void) {
-    NSDictionary *all = combinedCounts(@[@2,@0,@1], sampleHost, @[@{@"id":@"a"}, @{@"id":@"b"}, @{@"id":@"offline"}]);
-    assert([all[@"partial"] boolValue] && [all[@"counts"] isEqual:(@[@4,@4,@7])]);
-    assert(!combinedCounts(nil, sampleHost, nil));
+    assert(nextDelay(@[@0,@0,@10], 0) == 60);
+    assert(nextDelay(@[@0,@0,@0], 0) == 60);
+    assert(nextDelay(@[@1,@0,@0], 120) == 15);
+    assert(nextDelay(@[@0,@1,@0], 0) == 15);
+    int retry = 0;
+    for (NSNumber *expected in @[@15,@30,@60,@120,@120]) {
+        retry = nextDelay(nil, retry);
+        assert(retry == expected.intValue);
+    }
+    NSDictionary *hosts = @{@"local":@{@"counts":@[@2,@0,@1]}, @"remote":@{@"counts":@[@0,@2,@6]}, @"offline":@{}};
+    NSDictionary *all = combinedCounts(hosts, NO);
+    assert([all[@"partial"] boolValue] && [all[@"counts"] isEqual:(@[@2,@2,@7])]);
+    assert(!combinedCounts(@{@"offline":@{}}, NO));
     NSDictionary *w = weather(@{@"weather_code":@71, @"temperature_2m":@(-3), @"relative_humidity_2m":@82,
                                 @"is_day":@0, @"wind_speed_10m":@2.02});
     assert([w[@"symbol"] isEqual:@"cloud.snow.fill"] && [w[@"wind"] isEqual:@"2.0 m/s"]);

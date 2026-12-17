@@ -72,7 +72,7 @@ An empty message clears the panel.
 
 The clock uses Korean Standard Time. The dashboard reads the following optional commands from your PATH. A dash indicates unavailable data.
 
-- `orca` counts agents across local and paired remote environments. A partial count shows **일부 집계**. It waits 15 seconds between polls and caches the environment list for 5 minutes.
+- `orca` counts agents across local and paired remote environments. Each host polls independently. After a response, the dashboard waits 15 seconds if agents are working or waiting, or 60 seconds if the host is idle. New work on an idle host may take a minute to appear. Failed hosts retry after 15, 30, 60 and then 120 seconds. **일부 집계** indicates that some hosts are missing from the total. The paired environment list refreshes every 5 minutes.
 - `rex` counts local sessions, windows and panes. It waits 30 seconds between polls.
 - `codexbar` reports Codex usage and reset times for the 5-hour and 7-day windows.
 
