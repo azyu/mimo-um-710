@@ -1,0 +1,88 @@
+# mimo-um-710
+
+Turn a MIMO UM-710 into a standalone 800 × 480 dashboard on macOS. The CLI sends RGB565 pixels directly over USB. It needs no virtual desktop or screen recording permission.
+
+![MIMO dashboard with weather for Gangnam-gu, Seoul, Orca agents, Rex sessions and Codex usage](dashboard.png)
+
+## Hardware
+
+The Nanovision MIMO UM-710 is a 7-inch USB LCD. A single Mini-B connector carries both power and display data. The CLI draws directly into the display controller's framebuffer, so the Mac's pointer and windows stay on the desktop.
+
+### Published UM-710 specifications
+
+| Property | Specification |
+| --- | --- |
+| Panel | 7-inch (17.78 cm) color LCD, 800 × 480 pixels (WVGA), 5:3 |
+| Active area | 152.4 × 91.4 mm, 0.1905 mm pixel pitch |
+| Panel colors | 16.7 million |
+| Maximum brightness | 350 cd/m² |
+| Contrast | 400:1 |
+| Viewing angles | 65° left and right, 60° up, 50° down |
+| Response time | 20 ms typical, 30 ms maximum |
+| Input | USB 2.0 High Speed, 5-pin Mini-B |
+| Power | 5 V USB bus power. The series manual lists 2–4.5 W across models. |
+| Dimensions with stand | 195 × 97.5 mm, roughly 180–210 mm tall with the display mounted |
+
+Sources include the [Nanovision user manual, page 19](https://www.manualslib.com/manual/2739202/Nano-Vision-Mimo-Um-710.html?page=19) and [Hanwha Japan's UM-710 product sheet](https://www.hanwha-japan.com/products/um710/). They report different weights and maximum heights. The dimensions above are approximate.
+
+### USB and display timing on the tested unit
+
+| Property | Observed value |
+| --- | --- |
+| USB manufacturer and product | `DisplayLink` / `nanovision MiMo` |
+| Vendor ID and product ID | `0x17e9` / `0x401a` |
+| USB specification / device revision | `bcdUSB 0x0200` / `bcdDevice 0x0007` |
+| Interface 0 | Vendor-specific (0xff), bulk OUT `0x01`, interrupt IN `0x82` |
+| Interface 1 | HID (0x03), one endpoint. The CLI leaves it alone. |
+| EDID pixel clock | 33 MHz |
+| Horizontal timing | 800 active + 40 front porch + 128 sync + 88 back porch = 1,056 pixels |
+| Vertical timing | 480 active + 1 front porch + 3 sync + 21 back porch = 505 lines |
+| Nominal refresh | 33,000,000 / (1,056 × 505) ≈ 61.88 Hz |
+
+The panel refreshes independently of USB updates. The dashboard renders once per second and sends only changed rows. It uses 16-bit RGB565 (65,536 colors), so a full frame contains 768,000 bytes of pixel data before USB command headers.
+
+The CLI checks the USB ID, interface, EDID checksum and timing before enabling the display. Other MIMO models and panel revisions remain untested. The exact DisplayLink chip model is unknown.
+
+## Build and run
+
+Tested on Apple Silicon with a DisplayLink device identified as `17e9:401a`. The program checks the panel timing before sending pixels. Quit DisplayLink Manager if it holds the USB interface.
+
+Install Xcode Command Line Tools and Homebrew, then run these commands.
+
+```sh
+brew install libusb
+make
+./mimo --self-test
+./mimo dashboard
+```
+
+The self-test runs without a monitor. Press Ctrl+C to stop dashboard updates.
+
+To display a single message, pass UTF-8 text as an argument or pipe it to the CLI.
+
+```sh
+./mimo "안녕하세요"
+date | ./mimo
+./mimo ""
+```
+
+An empty message clears the panel.
+
+## Dashboard
+
+The clock uses Korean Standard Time. The dashboard reads the following optional commands from your PATH. A dash indicates unavailable data.
+
+- `orca` counts agents across local and paired remote environments. A partial count shows **일부 집계**.
+- `rex` counts local sessions, windows and panes.
+- `codexbar` reports Codex usage and reset times for the 5-hour and 7-day windows.
+
+Weather data comes from [Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The dashboard sends the configured coordinates every 10 minutes and converts weather codes into SF Symbols.
+
+The default location is Gangnam-gu, Seoul. To change it, create an untracked `location.local.h` with both definitions and rebuild with `make -B`.
+
+```objc
+#define LOCATION_NAME @"서울시 강남구"
+#define LOCATION_QUERY "latitude=37.5172&longitude=127.0473"
+```
+
+The USB implementation follows the [Linux DRM udl protocol and display timing code](https://github.com/torvalds/linux/tree/v6.6/drivers/gpu/drm/udl).
