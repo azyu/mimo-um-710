@@ -39,7 +39,7 @@ Sources include the [Nanovision user manual, page 19](https://www.manualslib.com
 | Vertical timing | 480 active + 1 front porch + 3 sync + 21 back porch = 505 lines |
 | Nominal refresh | 33,000,000 / (1,056 × 505) ≈ 61.88 Hz |
 
-The panel refreshes independently of USB updates. The dashboard renders once per second and sends only changed rows. It uses 16-bit RGB565 (65,536 colors), so a full frame contains 768,000 bytes of pixel data before USB command headers.
+The panel refreshes independently of USB updates. The dashboard updates the clock every second and reuses the rest of the image until the minute or data changes. It sends changed 200-pixel blocks in batches of up to 32. A full RGB565 frame (65,536 colors) contains 768,000 bytes before command headers.
 
 The CLI checks the USB ID, interface, EDID checksum and timing before enabling the display. Other MIMO models and panel revisions remain untested. The exact DisplayLink chip model is unknown.
 
@@ -72,8 +72,8 @@ An empty message clears the panel.
 
 The clock uses Korean Standard Time. The dashboard reads the following optional commands from your PATH. A dash indicates unavailable data.
 
-- `orca` counts agents across local and paired remote environments. A partial count shows **일부 집계**.
-- `rex` counts local sessions, windows and panes.
+- `orca` counts agents across local and paired remote environments. A partial count shows **일부 집계**. It waits 15 seconds between polls and caches the environment list for 5 minutes.
+- `rex` counts local sessions, windows and panes. It waits 30 seconds between polls.
 - `codexbar` reports Codex usage and reset times for the 5-hour and 7-day windows.
 
 Weather data comes from [Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The dashboard sends the configured coordinates every 10 minutes and converts weather codes into SF Symbols.

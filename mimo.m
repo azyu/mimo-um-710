@@ -51,60 +51,81 @@ static void enablePanel(libusb_device_handle *dev) {
 }
 
 static NSData *render(NSString *text) {
-    NSBitmapImageRep *image = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+    static NSBitmapImageRep *dashboardImage;
+    NSBitmapImageRep *image = text ? nil : dashboardImage;
+    if (!image) image = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
         pixelsWide:width pixelsHigh:height bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES
         isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:width*4 bitsPerPixel:32];
     NSGraphicsContext *ctx = [NSGraphicsContext graphicsContextWithBitmapImageRep:image];
     if (!ctx) errx(1, "Cannot create bitmap");
     [NSGraphicsContext saveGraphicsState];
     NSGraphicsContext.currentContext = ctx;
-    [NSColor.blackColor setFill];
-    NSRectFill(NSMakeRect(0, 0, width, height));
-    if (!text) drawDashboard();
-    else [text drawInRect:NSMakeRect(28, 28, width-56, height-56) withAttributes:@{
-        NSFontAttributeName: [NSFont systemFontOfSize:42],
-        NSForegroundColorAttributeName: NSColor.whiteColor
-    }];
+    if (!text) {
+        dashboardImage = image;
+        drawDashboard();
+    } else {
+        [NSColor.blackColor setFill];
+        NSRectFill(NSMakeRect(0, 0, width, height));
+        [text drawInRect:NSMakeRect(28, 28, width-56, height-56) withAttributes:@{
+            NSFontAttributeName: [NSFont systemFontOfSize:42],
+            NSForegroundColorAttributeName: NSColor.whiteColor
+        }];
+    }
     [NSGraphicsContext restoreGraphicsState];
     return [NSData dataWithBytes:image.bitmapData length:width*height*4];
 }
 
-enum { rowSize = 4 * (6 + 200 * 2) };
+enum { blockPixels = 200, blockBytes = 6 + blockPixels * 2 };
 
-static void packRow(NSData *image, int y, uint8_t row[rowSize]) {
-    const uint8_t *pixel = (const uint8_t *)image.bytes + y * width * 4;
-    uint8_t *out = row;
-    for (int x = 0; x < width; x += 200) {
-        int addr = 2 * (y * width + x);
-        memcpy(out, (uint8_t[]){0xaf,0x68,addr >> 16,addr >> 8,addr,200}, 6);
+static void sendChanges(NSData *image, NSData *previous, void (^send)(uint8_t *, int)) {
+    const uint8_t *pixels = image.bytes, *old = previous.bytes;
+    uint8_t batch[32 * blockBytes];
+    int size = 0;
+    for (int pos = 0; pos < width * height; pos += blockPixels) {
+        const uint8_t *pixel = pixels + 4 * pos;
+        if (old && !memcmp(pixel, old + 4 * pos, 4 * blockPixels)) continue;
+        int addr = 2 * pos;
+        uint8_t *out = batch + size;
+        memcpy(out, (uint8_t[]){0xaf,0x68,addr >> 16,addr >> 8,addr,blockPixels}, 6);
         out += 6;
-        for (int i = 0; i < 200; i++, pixel += 4) {
+        for (int i = 0; i < blockPixels; i++, pixel += 4) {
             uint16_t rgb = ((pixel[0] & 248) << 8) | ((pixel[1] & 252) << 3) | (pixel[2] >> 3);
             *out++ = rgb >> 8;
             *out++ = rgb;
         }
+        size += blockBytes;
+        if (size == sizeof batch) {
+            send(batch, size);
+            size = 0;
+        }
     }
-    assert(out == row + rowSize);
+    if (size) send(batch, size);
 }
 
 static void selfTest(void) {
-    uint8_t row[rowSize];
     NSData *blank = render(@"");
-    packRow(blank, height - 1, row);
-    // The last command starts 400 bytes before the end of video memory.
-    assert(!memcmp(row + rowSize - 406, (uint8_t[]){0xaf,0x68,0x0b,0xb6,0x70,200}, 6));
-    for (int i = rowSize - 400; i < rowSize; i++) assert(row[i] == 0);
+    NSMutableData *sent = [NSMutableData data];
+    void (^capture)(uint8_t *, int) = ^(uint8_t *bytes, int size) {
+        assert(size % blockBytes == 0);
+        [sent appendBytes:bytes length:size];
+    };
+    sendChanges(blank, nil, capture);
+    assert(sent.length == width * height / blockPixels * blockBytes);
+    const uint8_t *last = (const uint8_t *)sent.bytes + sent.length - blockBytes;
+    assert(!memcmp(last, (uint8_t[]){0xaf,0x68,0x0b,0xb6,0x70,200}, 6));
+    for (int i = 6; i < blockBytes; i++) assert(last[i] == 0);
+    sent.length = 0;
+    sendChanges(blank, blank, capture);
+    assert(!sent.length);
+    NSMutableData *red = [blank mutableCopy];
+    ((uint8_t *)red.mutableBytes)[800] = 255;
+    sendChanges(red, blank, capture);
+    assert(sent.length == blockBytes);
+    assert(!memcmp(sent.bytes, (uint8_t[]){0xaf,0x68,0,1,0x90,200,0xf8,0}, 8));
     for (NSString *sample in @[@"Hello", @"안녕하세요"]) {
-        NSData *image = render(sample);
-        assert(![image isEqualToData:blank]);
-        uint8_t empty[rowSize];
-        int changed = 0;
-        for (int y = 0; y < 120; y++) {
-            packRow(image, y, row);
-            packRow(blank, y, empty);
-            if (memcmp(row, empty, rowSize)) changed++;
-        }
-        assert(changed > 10);
+        sent.length = 0;
+        sendChanges(render(sample), blank, capture);
+        assert(sent.length > 10 * blockBytes);
     }
 }
 
@@ -147,14 +168,9 @@ int main(int argc, char **argv) {
         do {
             @autoreleasepool {
                 NSData *image = render(dashboard ? nil : text);
-                uint8_t row[rowSize];
-                for (int y = 0; y < height; y++) {
-                    int offset = y * width * 4;
-                    if (previous && !memcmp((const uint8_t *)previous.bytes + offset,
-                                            (const uint8_t *)image.bytes + offset, width * 4)) continue;
-                    packRow(image, y, row);
-                    sendBulk(dev, row, sizeof row);
-                }
+                sendChanges(image, previous, ^(uint8_t *bytes, int size) {
+                    sendBulk(dev, bytes, size);
+                });
                 previous = image;
                 if (dashboard) {
                     double now = NSDate.date.timeIntervalSince1970;

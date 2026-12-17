@@ -170,10 +170,17 @@ static void poll(NSString *key, int seconds, id (^fetch)(void)) {
 
 void startDashboard(void) {
     latest = [NSMutableDictionary dictionary];
-    poll(@"orca", 5, ^id{
-        id data = query(@[@"orca", @"environment", @"list", @"--json"]);
-        id result = [data isKindOfClass:NSDictionary.class] ? data[@"result"] : nil;
-        id environments = [result isKindOfClass:NSDictionary.class] ? result[@"environments"] : nil;
+    __block NSArray *environments;
+    __block NSTimeInterval refreshAt = 0;
+    poll(@"orca", 15, ^id{
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        if (!environments || now >= refreshAt) {
+            id data = query(@[@"orca", @"environment", @"list", @"--json"]);
+            id result = [data isKindOfClass:NSDictionary.class] ? data[@"result"] : nil;
+            id list = [result isKindOfClass:NSDictionary.class] ? result[@"environments"] : nil;
+            environments = [list isKindOfClass:NSArray.class] ? list : nil;
+            refreshAt = now + 300;
+        }
         return combinedCounts(agentsFor(@"local"), agentsFor, environments);
     });
     poll(@"weather", 600, ^id{
@@ -182,7 +189,7 @@ void startDashboard(void) {
              "&current=temperature_2m,weather_code,relative_humidity_2m,is_day,wind_speed_10m&wind_speed_unit=ms&timezone=Asia%2FSeoul")]);
         return [data isKindOfClass:NSDictionary.class] ? weather(data[@"current"]) : nil;
     });
-    poll(@"rex", 10, ^id{ return rexCounts(); });
+    poll(@"rex", 30, ^id{ return rexCounts(); });
     poll(@"codex", 300, ^id{
         return limits(query(@[@"codexbar", @"usage", @"--provider", @"codex", @"--json", @"--no-credits"]));
     });
@@ -218,10 +225,24 @@ static void icon(NSString *name, int x, int size, unsigned rgb) {
     [image drawInRect:NSMakeRect(x+(size-w)/2, 480-97-h/2, w, h)];
 }
 
+static void drawSeconds(NSInteger seconds) {
+    bar(716, 31, 65, 48, 0x090e16);
+    label([NSString stringWithFormat:@"%02ld", (long)(seconds % 60)], 720, 34, 36, mint);
+}
+
 void drawDashboard(void) {
+    static NSDictionary *previous;
+    static NSInteger minute = -1;
     NSDictionary *snapshot;
     @synchronized (latest) { snapshot = [latest copy]; }
     NSDate *now = NSDate.date;
+    NSInteger seconds = (NSInteger)now.timeIntervalSince1970;
+    if (minute == seconds / 60 && [snapshot isEqual:previous]) {
+        drawSeconds(seconds);
+        return;
+    }
+    minute = seconds / 60;
+    previous = snapshot;
     NSDateFormatter *fmt = [NSDateFormatter new];
     fmt.locale = [NSLocale localeWithLocaleIdentifier:@"ko_KR"];
     fmt.timeZone = [NSTimeZone timeZoneWithName:@"Asia/Seoul"];
@@ -230,8 +251,7 @@ void drawDashboard(void) {
     label([fmt stringFromDate:now], 26, 21, 34, ink);
     fmt.dateFormat = @"HH:mm";
     label([fmt stringFromDate:now], 510, 0, 70, ink);
-    fmt.dateFormat = @"ss";
-    label([fmt stringFromDate:now], 720, 34, 36, mint);
+    drawSeconds(seconds);
     label(LOCATION_NAME, 28, 83, 22, sky);
     NSDictionary *w = snapshot[@"weather"];
     if (w) {
