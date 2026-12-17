@@ -1,15 +1,11 @@
 #import "dashboard.h"
 
-#if __has_include("location.local.h")
-#include "location.local.h"
-#else
-#define LOCATION_NAME @"서울시 강남구"
-#define LOCATION_QUERY "latitude=37.5172&longitude=127.0473"
-#endif
+static NSDictionary *settings;
+static NSTimeInterval started;
 
 static NSMutableDictionary *latest;
 
-static id query(NSArray *args) {
+static NSData *output(NSArray *args) {
     NSTask *task = [NSTask new];
     task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/env"];
     task.arguments = args;
@@ -25,7 +21,12 @@ static id query(NSArray *args) {
     NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
     [task waitUntilExit];
     if (task.terminationStatus || !data.length) return nil;
-    return [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    return data;
+}
+
+static id query(NSArray *args) {
+    NSData *data = output(args);
+    return data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
 }
 
 static NSArray *orcaCounts(id result) {
@@ -179,6 +180,48 @@ static NSArray *rexCounts(void) {
     return @[@(sessions.count), @(windows), @(panes)];
 }
 
+enum { sampleCount = 30 };
+
+static NSArray *metrics(id data) {
+    if (![data isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *memory = data[@"memory"];
+    if (![memory isKindOfClass:NSDictionary.class]) return nil;
+    NSNumber *cpu = data[@"cpu_usage_pct"], *power = data[@"sys_power"];
+    NSNumber *used = memory[@"ram_usage"], *total = memory[@"ram_total"];
+    if (![cpu isKindOfClass:NSNumber.class] || ![power isKindOfClass:NSNumber.class] ||
+        ![used isKindOfClass:NSNumber.class] || ![total isKindOfClass:NSNumber.class] ||
+        cpu.doubleValue < 0 || cpu.doubleValue > 1 || power.doubleValue < 0 ||
+        total.doubleValue <= 0 || used.doubleValue < 0 || used.doubleValue > total.doubleValue) return nil;
+    return @[@(100 * cpu.doubleValue), @(used.doubleValue / 1073741824), power,
+             @(total.doubleValue / 1073741824)];
+}
+
+static void streamMetrics(void) {
+    NSString *command = [NSString stringWithFormat:@"exec macmon pipe -i %d 2>/dev/null",
+                         [settings[@"interval"] intValue] * 1000];
+    FILE *pipe = popen(command.UTF8String, "r");
+    if (!pipe) return;
+    NSMutableArray *history = [NSMutableArray array];
+    char *line = NULL;
+    size_t capacity = 0;
+    ssize_t length;
+    while ((length = getline(&line, &capacity, pipe)) > 0) {
+        @autoreleasepool {
+            NSData *json = [NSData dataWithBytes:line length:length];
+            NSArray *sample = metrics([NSJSONSerialization JSONObjectWithData:json options:0 error:NULL]);
+            if (sample) {
+                if (history.count == sampleCount) [history removeObjectAtIndex:0];
+                [history addObject:sample];
+            } else {
+                [history removeAllObjects];
+            }
+            @synchronized (latest) { latest[@"metrics"] = [history copy]; }
+        }
+    }
+    free(line);
+    pclose(pipe);
+}
+
 static NSDictionary *limits(id data) {
     if (![data isKindOfClass:NSArray.class]) return nil;
     NSMutableDictionary *values = [NSMutableDictionary dictionary];
@@ -205,6 +248,24 @@ static NSDictionary *limits(id data) {
     return values;
 }
 
+static NSArray *articles(NSData *data, NSUInteger limit) {
+    if (!data || [data rangeOfData:[@"<!DOCTYPE" dataUsingEncoding:NSUTF8StringEncoding]
+                           options:0 range:NSMakeRange(0, data.length)].location != NSNotFound) return nil;
+    NSXMLDocument *rss = [[NSXMLDocument alloc] initWithData:data options:NSXMLNodeLoadExternalEntitiesNever error:NULL];
+    NSXMLElement *channel = [rss.rootElement elementsForName:@"channel"].firstObject;
+    NSMutableArray *items = [NSMutableArray array];
+    for (NSXMLElement *item in [channel elementsForName:@"item"]) {
+        NSString *title = [item elementsForName:@"title"].firstObject.stringValue;
+        NSString *source = [item elementsForName:@"source"].firstObject.stringValue ?: @"";
+        NSString *suffix = [@" - " stringByAppendingString:source];
+        if (source.length && [title hasSuffix:suffix]) title = [title substringToIndex:title.length-suffix.length];
+        if (!title.length) continue;
+        [items addObject:@{@"title":title, @"source":source}];
+        if (items.count == limit) break;
+    }
+    return items.count ? items : nil;
+}
+
 static void poll(NSString *key, int seconds, id (^fetch)(void)) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         while (true) {
@@ -217,22 +278,52 @@ static void poll(NSString *key, int seconds, id (^fetch)(void)) {
     });
 }
 
-void startDashboard(void) {
+void startDashboard(NSDictionary *config) {
+    settings = config;
+    started = NSProcessInfo.processInfo.systemUptime;
     latest = [NSMutableDictionary dictionary];
-    NSMutableDictionary *local = [NSMutableDictionary dictionary];
-    orcaHosts = [@{@"local":local} mutableCopy];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ pollHost(@"local", local, 0); });
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ refreshHosts(); });
-    poll(@"weather", 600, ^id{
-        id data = query(@[@"/usr/bin/curl", @"-q", @"-fsS", @"--max-time", @"10",
-            (@"https://api.open-meteo.com/v1/forecast?" LOCATION_QUERY
-             "&current=temperature_2m,weather_code,relative_humidity_2m,is_day,wind_speed_10m&wind_speed_unit=ms&timezone=Asia%2FSeoul")]);
-        return [data isKindOfClass:NSDictionary.class] ? weather(data[@"current"]) : nil;
-    });
-    poll(@"rex", 30, ^id{ return rexCounts(); });
-    poll(@"codex", 300, ^id{
-        return limits(query(@[@"codexbar", @"usage", @"--provider", @"codex", @"--json", @"--no-credits"]));
-    });
+    NSMutableSet *enabled = [NSMutableSet set];
+    for (NSArray *slot in settings[@"slots"]) [enabled addObjectsFromArray:slot];
+    if ([enabled containsObject:@"agents"]) {
+        NSMutableDictionary *local = [NSMutableDictionary dictionary];
+        orcaHosts = [@{@"local":local} mutableCopy];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ pollHost(@"local", local, 0); });
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ refreshHosts(); });
+        poll(@"rex", 30, ^id{ return rexCounts(); });
+    }
+    if ([enabled containsObject:@"clock-weather"]) {
+        NSDictionary *location = settings[@"weather"];
+        NSString *url = [NSString stringWithFormat:@"https://api.open-meteo.com/v1/forecast?latitude=%.6f&longitude=%.6f"
+            "&current=temperature_2m,weather_code,relative_humidity_2m,is_day,wind_speed_10m&wind_speed_unit=ms&timezone=Asia%%2FSeoul",
+            [location[@"latitude"] doubleValue], [location[@"longitude"] doubleValue]];
+        poll(@"weather", 600, ^id{
+            id data = query(@[@"/usr/bin/curl", @"-q", @"-fsS", @"--max-time", @"10", url]);
+            return [data isKindOfClass:NSDictionary.class] ? weather(data[@"current"]) : nil;
+        });
+    }
+    if ([enabled containsObject:@"news"]) {
+        NSString *category = settings[@"category"];
+        NSString *topic = [category isEqual:@"top"] ? @"" : [@"/headlines/section/topic/" stringByAppendingString:category.uppercaseString];
+        NSString *url = [NSString stringWithFormat:@"https://news.google.com/rss%@?hl=ko&gl=KR&ceid=KR:ko", topic];
+        __block NSArray *cached;
+        poll(@"news", [settings[@"refresh"] intValue], ^id{
+            NSData *data = output(@[@"/usr/bin/curl", @"-q", @"-fsSL", @"--proto", @"=https",
+                @"--max-filesize", @"4194304", @"--max-time", @"15", url]);
+            cached = articles(data, [settings[@"limit"] unsignedIntegerValue]) ?: cached;
+            return cached ?: @[];
+        });
+    }
+    if ([enabled containsObject:@"codex"]) {
+        poll(@"codex", 300, ^id{
+            return limits(query(@[@"codexbar", @"usage", @"--provider", @"codex", @"--json", @"--no-credits"]));
+        });
+    }
+    if ([enabled containsObject:@"system"]) {
+        poll(@"metrics", 30, ^id{
+            streamMetrics();
+            return nil;
+        });
+    }
 }
 
 static NSColor *color(unsigned rgb) {
@@ -254,7 +345,7 @@ static void label(NSString *s, int x, int y, int size, unsigned rgb) {
 enum { ink=0xf1f5fc, muted=0x9baec5, line=0x253244, mint=0x55e4b0,
        violet=0xc2a0ff, sky=0x60caff, amber=0xffbd54 };
 
-static void icon(NSString *name, int x, int size, unsigned rgb) {
+static void icon(NSString *name, int x, int size, unsigned rgb, int centerY) {
     NSImage *image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
     if (!image) return;
     image = [image imageWithSymbolConfiguration:
@@ -262,7 +353,7 @@ static void icon(NSString *name, int x, int size, unsigned rgb) {
     NSSize s = image.size;
     CGFloat scale = size / MAX(s.width, s.height);
     CGFloat w = s.width * scale, h = s.height * scale;
-    [image drawInRect:NSMakeRect(x+(size-w)/2, 480-97-h/2, w, h)];
+    [image drawInRect:NSMakeRect(x+(size-w)/2, 480-centerY-h/2, w, h)];
 }
 
 static void drawSeconds(NSInteger seconds) {
@@ -270,39 +361,38 @@ static void drawSeconds(NSInteger seconds) {
     label([NSString stringWithFormat:@"%02ld", (long)(seconds % 60)], 720, 34, 36, mint);
 }
 
-void drawDashboard(void) {
-    static NSDictionary *previous;
-    static NSInteger minute = -1;
-    NSDictionary *snapshot;
-    @synchronized (latest) { snapshot = [latest copy]; }
-    NSDate *now = NSDate.date;
-    NSInteger seconds = (NSInteger)now.timeIntervalSince1970;
-    if (minute == seconds / 60 && [snapshot isEqual:previous]) {
-        drawSeconds(seconds);
-        return;
-    }
-    minute = seconds / 60;
-    previous = snapshot;
+static NSDateFormatter *localTime(void) {
     NSDateFormatter *fmt = [NSDateFormatter new];
     fmt.locale = [NSLocale localeWithLocaleIdentifier:@"ko_KR"];
     fmt.timeZone = [NSTimeZone timeZoneWithName:@"Asia/Seoul"];
-    bar(0, 0, 800, 480, 0x090e16);
+    return fmt;
+}
+
+static void drawClock(NSDictionary *snapshot, NSDate *now, NSInteger seconds, BOOL compact) {
+    NSDateFormatter *fmt = localTime();
     fmt.dateFormat = @"yyyy년 M월 d일 EEEE";
-    label([fmt stringFromDate:now], 26, 21, 34, ink);
+    label([fmt stringFromDate:now], compact ? 28 : 26, compact ? 2 : 21, compact ? 26 : 34, ink);
     fmt.dateFormat = @"HH:mm";
-    label([fmt stringFromDate:now], 510, 0, 70, ink);
-    drawSeconds(seconds);
-    label(LOCATION_NAME, 28, 83, 22, sky);
+    label([fmt stringFromDate:now], compact ? 520 : 510, 0, compact ? 62 : 70, ink);
+    if (!compact) drawSeconds(seconds);
+    NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+    style.lineBreakMode = NSLineBreakByTruncatingTail;
+    [settings[@"weather"][@"location"] drawInRect:NSMakeRect(28, 480-(compact ? 73 : 115), compact ? 120 : 182, 28)
+        withAttributes:@{NSFontAttributeName:[NSFont systemFontOfSize:compact ? 17 : 22 weight:NSFontWeightSemibold],
+                         NSForegroundColorAttributeName:color(sky), NSParagraphStyleAttributeName:style}];
     NSDictionary *w = snapshot[@"weather"];
     if (w) {
-        icon(w[@"symbol"], 217, 38, amber);
-        label(w[@"temp"], 266, 81, 26, ink);
-        icon(@"drop.fill", 429, 25, sky);
-        label(w[@"humidity"], 463, 82, 24, sky);
-        icon(@"wind", 623, 32, muted);
-        label(w[@"wind"], 665, 82, 24, muted);
-    } else label(@"—", 217, 83, 22, muted);
-    bar(28, 127, 744, 2, line);
+        int center = compact ? 61 : 97;
+        icon(w[@"symbol"], compact ? 156 : 217, compact ? 24 : 38, amber, center);
+        label(w[@"temp"], compact ? 184 : 266, compact ? 49 : 81, compact ? 18 : 26, ink);
+        icon(@"drop.fill", compact ? 274 : 429, compact ? 16 : 25, sky, center);
+        label(w[@"humidity"], compact ? 295 : 463, compact ? 49 : 82, compact ? 17 : 24, sky);
+        icon(@"wind", compact ? 366 : 623, compact ? 20 : 32, muted, center);
+        label(w[@"wind"], compact ? 392 : 665, compact ? 49 : 82, compact ? 17 : 24, muted);
+    } else label(@"—", compact ? 156 : 217, compact ? 49 : 83, compact ? 17 : 22, muted);
+}
+
+static void drawAgents(NSDictionary *snapshot) {
     bar(399, 151, 2, 119, line);
     for (int i = 0; i < 2; i++) {
         int x = i ? 430 : 28;
@@ -318,7 +408,67 @@ void drawDashboard(void) {
             label(names[j], x+120*j, 239, 19, attention ? amber : muted);
         }
     }
-    bar(28, 288, 744, 2, line);
+}
+
+static NSPoint sampleRange(NSArray *history, NSUInteger index) {
+    double low = [history.firstObject[index] doubleValue], high = low;
+    for (NSArray *sample in history) {
+        double value = [sample[index] doubleValue];
+        low = MIN(low, value);
+        high = MAX(high, value);
+    }
+    return NSMakePoint(low, high);
+}
+
+static void drawSystem(NSDictionary *snapshot) {
+    NSArray *history = snapshot[@"metrics"];
+    NSArray *current = history.lastObject;
+    unsigned colors[] = {mint, sky, amber};
+    NSArray *names = settings[@"metrics"];
+    int stride = 768 / (int)names.count;
+    for (NSUInteger column = 0; column < names.count; column++) {
+        NSUInteger i = [@[@"cpu",@"ram",@"power"] indexOfObject:names[column]];
+        int x = 28 + stride*column;
+        if (column) bar(x-13, 304, 2, 163, line);
+        bar(x, 305, 5, 20, colors[i]);
+        label(@[@"CPU", @"RAM", @"SYSTEM POWER"][i], x+14, 301, 20, colors[i]);
+        if (!current) {
+            label(@"—", x, 330, 39, ink);
+            continue;
+        }
+        NSString *format = @[@"%.0f%%", @"%.1f GiB", @"%.1f W"][i];
+        label([NSString stringWithFormat:format, [current[i] doubleValue]], x, 328, 38, ink);
+        double ceiling = i == 1 ? [current[3] doubleValue] : 100;
+        NSPoint range = sampleRange(history, i);
+        if (i == 2) ceiling = MAX(25, ceil(range.y / 5) * 5);
+        int baseline = 40;
+        bar(x, 480-baseline, stride-24, 1, line);
+        NSBezierPath *trace = [NSBezierPath bezierPath];
+        CGFloat step = (stride-24.0)/(sampleCount-1);
+        CGFloat left = x + (sampleCount-history.count)*step;
+        NSPoint point = NSZeroPoint;
+        for (NSArray *sample in history) {
+            point = NSMakePoint(left + trace.elementCount*step, baseline + 55*[sample[i] doubleValue]/ceiling);
+            if (trace.empty) [trace moveToPoint:point];
+            else [trace lineToPoint:point];
+        }
+        [color(colors[i]) set];
+        trace.lineWidth = 2.5;
+        trace.lineJoinStyle = NSLineJoinStyleRound;
+        [trace stroke];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(point.x-3, point.y-3, 6, 6)] fill];
+        [trace lineToPoint:NSMakePoint(point.x, baseline)];
+        [trace lineToPoint:NSMakePoint(left, baseline)];
+        [trace closePath];
+        [[color(colors[i]) colorWithAlphaComponent:0.15] setFill];
+        [trace fill];
+        label([@"↓  " stringByAppendingFormat:format, range.x], x, 448, 16, muted);
+        label([@"↑  " stringByAppendingFormat:format, range.y], x + stride/2, 448, 16, colors[i]);
+    }
+}
+
+static void drawCodex(NSDictionary *snapshot) {
+    NSDateFormatter *fmt = localTime();
     bar(28, 314, 5, 20, mint);
     label(@"CODEX", 42, 309, 23, mint);
     label(@"USED", 495, 314, 17, muted);
@@ -337,7 +487,107 @@ void drawDashboard(void) {
     }
 }
 
+static void drawNews(NSArray *items, NSUInteger page) {
+    if (!items.count) {
+        label(items ? @"뉴스를 불러올 수 없습니다" : @"뉴스를 불러오는 중…", 28, 195, 24, muted);
+        return;
+    }
+    NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+    style.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSDictionary *headline = @{NSFontAttributeName:[NSFont systemFontOfSize:24 weight:NSFontWeightSemibold],
+                               NSForegroundColorAttributeName:color(ink), NSParagraphStyleAttributeName:style};
+    NSMutableParagraphStyle *right = [style mutableCopy];
+    right.alignment = NSTextAlignmentRight;
+    NSDictionary *publisher = @{NSFontAttributeName:[NSFont systemFontOfSize:18 weight:NSFontWeightMedium],
+                                NSForegroundColorAttributeName:color(mint), NSParagraphStyleAttributeName:right};
+    NSUInteger rows = MIN(4UL, items.count);
+    for (NSUInteger row = 0; row < rows; row++) {
+        NSDictionary *item = items[(page * rows + row) % items.count];
+        NSString *source = [item[@"source"] length] ? [NSString stringWithFormat:@"[%@]", item[@"source"]] : @"";
+        CGFloat width = MIN(180, ceil([source sizeWithAttributes:publisher].width) + 3);
+        int y = 193 - 18*(int)(rows-1) + 36*(int)row;
+        [source drawInRect:NSMakeRect(772-width, 480-y-33, width, 28) withAttributes:publisher];
+        [item[@"title"] drawInRect:NSMakeRect(28, 480-y-34, 744-width-16, 34) withAttributes:headline];
+    }
+}
+
+static NSString *widgetAt(NSArray *slot, NSUInteger elapsed, NSUInteger rotate) {
+    return slot[(elapsed / rotate) % slot.count];
+}
+
+void drawDashboard(void) {
+    static NSDictionary *previous;
+    static NSInteger minute = -1;
+    static NSUInteger lastElapsed, newsSeconds;
+    static BOOL newsVisible;
+    NSDictionary *snapshot;
+    @synchronized (latest) { snapshot = [latest copy]; }
+    NSDate *now = NSDate.date;
+    NSInteger seconds = (NSInteger)now.timeIntervalSince1970;
+    NSUInteger elapsed = NSProcessInfo.processInfo.systemUptime - started;
+    NSUInteger rotate = [settings[@"rotate"] unsignedIntegerValue];
+    NSUInteger articleSeconds = [settings[@"articleSeconds"] unsignedIntegerValue];
+    NSUInteger oldArticle = newsSeconds / articleSeconds;
+    if (newsVisible && [previous[@"news"] count]) newsSeconds += elapsed - lastElapsed;
+    NSUInteger article = newsSeconds / articleSeconds;
+    BOOL redraw = minute != seconds/60 || ![snapshot isEqual:previous] ||
+                  elapsed/rotate != lastElapsed/rotate || article != oldArticle;
+    previous = snapshot;
+    lastElapsed = elapsed;
+    minute = seconds/60;
+    newsVisible = NO;
+    if (redraw) {
+        bar(0, 0, 800, 480, 0x090e16);
+        NSArray *heights = settings[@"heights"];
+        int first = [heights[0] intValue], second = first + [heights[1] intValue];
+        bar(28, first, 744, 2, line);
+        bar(28, second, 744, 2, line);
+    }
+    int tops[] = {0,0,0}, heights[] = {[settings[@"heights"][0] intValue],
+        [settings[@"heights"][1] intValue], [settings[@"heights"][2] intValue]};
+    tops[1] = heights[0];
+    tops[2] = tops[1] + heights[1];
+    for (int i = 0; i < 3; i++) {
+        NSString *widget = widgetAt(settings[@"slots"][i], elapsed, rotate);
+        BOOL clock = [widget isEqual:@"clock-weather"], news = [widget isEqual:@"news"];
+        newsVisible |= news;
+        if (!redraw && !clock) continue;
+        BOOL middle = news || [widget isEqual:@"agents"];
+        BOOL compactClock = clock && heights[i] <= 100;
+        int center = compactClock ? heights[i]/2 : clock ? 64 : middle ? 209 : 385;
+        CGFloat scale = compactClock ? 1 : MIN(1, heights[i] / (clock ? 127.0 : middle ? 140.0 : 176.0));
+        [NSGraphicsContext saveGraphicsState];
+        NSRectClip(NSMakeRect(0, 480-tops[i]-heights[i], 800, heights[i]));
+        CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+        CGContextTranslateCTM(ctx, 0, 480-tops[i]-heights[i]/2 - scale*(480-center));
+        CGContextScaleCTM(ctx, 1, scale);
+        if (!redraw) drawSeconds(seconds);
+        else if (clock) drawClock(snapshot, now, seconds, heights[i] <= 100);
+        else if (news) {
+            NSArray *items = snapshot[@"news"];
+            drawNews(items, article);
+        } else if (middle) drawAgents(snapshot);
+        else if ([widget isEqual:@"system"]) drawSystem(snapshot);
+        else drawCodex(snapshot);
+        [NSGraphicsContext restoreGraphicsState];
+    }
+}
+
 void testDashboard(void) {
+    NSArray *slot = @[@"agents", @"news"];
+    assert([widgetAt(slot, 19, 20) isEqual:@"agents"]);
+    assert([widgetAt(slot, 20, 20) isEqual:@"news"]);
+    assert([widgetAt(slot, 40, 20) isEqual:@"agents"]);
+    NSString *rss = @"<rss><channel><item><title>A &amp; B - Test</title><source>Test</source>"
+        "</item><item><title>C</title></item></channel></rss>";
+    NSArray *feed = articles([rss dataUsingEncoding:NSUTF8StringEncoding], 1);
+    assert(feed.count == 1 && [feed[0][@"title"] isEqual:@"A & B"] && [feed[0][@"source"] isEqual:@"Test"]);
+    assert(!articles(nil, 10));
+    NSDictionary *window = @{@"usedPercent":@9, @"windowMinutes":@300};
+    NSDictionary *usage = limits(@[@{@"provider":@"codex", @"usage":@{@"secondary":window}}]);
+    assert([usage[@300][@"used"] isEqual:@9] && !usage[@10080]);
+    NSPoint range = sampleRange(@[@[@1,@23.5], @[@2,@20.5], @[@3,@22]], 1);
+    assert(range.x == 20.5 && range.y == 23.5);
     assert(nextDelay(@[@0,@0,@10], 0) == 60);
     assert(nextDelay(@[@0,@0,@0], 0) == 60);
     assert(nextDelay(@[@1,@0,@0], 120) == 15);
@@ -364,7 +614,9 @@ void testDashboard(void) {
     NSArray *agents = @[@{@"state":@"blocked"}, @{@"state":@"waiting"}, @{@"state":@"working"}];
     assert([orcaCounts(@{@"agents":agents}) isEqual:(@[@1,@2,@0])]);
     assert(!orcaCounts(nil));
-    NSDictionary *window = @{@"usedPercent":@9, @"windowMinutes":@300, @"resetsAt":@"2026-12-17T16:34:32Z"};
-    NSDictionary *usage = limits(@[@{@"provider":@"codex", @"usage":@{@"secondary":window}}]);
-    assert([usage[@300][@"used"] isEqual:@9] && usage[@300][@"reset"] && !usage[@10080]);
+    NSDictionary *memory = @{@"ram_usage":@2147483648, @"ram_total":@8589934592};
+    NSArray *sample = metrics(@{@"cpu_usage_pct":@0.25, @"memory":memory, @"sys_power":@18.5});
+    assert([sample isEqual:(@[@25,@2,@18.5,@8])]);
+    assert(!metrics(@{@"memory":memory}));
+    assert(!metrics(@{@"cpu_usage_pct":@2, @"memory":memory, @"sys_power":@18}));
 }

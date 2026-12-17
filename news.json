@@ -1,0 +1,12 @@
+{
+  "layout": {
+    "top": "clock-weather",
+    "middle": "news",
+    "bottom": "system"
+  },
+  "heights": [
+    80,
+    200,
+    200
+  ]
+}

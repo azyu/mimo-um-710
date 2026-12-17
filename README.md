@@ -2,7 +2,7 @@
 
 Turn a MIMO UM-710 into a standalone 800 × 480 dashboard on macOS. The CLI sends RGB565 pixels directly over USB. It needs no virtual desktop or screen recording permission.
 
-![MIMO dashboard with weather for Gangnam-gu, Seoul, Orca agents, Rex sessions and Codex usage](dashboard.png)
+![MIMO dashboard with weather for Gangnam-gu, Seoul, Orca agents, Rex sessions and system metrics](dashboard.png)
 
 ## Hardware
 
@@ -50,7 +50,7 @@ Tested on Apple Silicon with a DisplayLink device identified as `17e9:401a`. The
 Install Xcode Command Line Tools and Homebrew, then run these commands.
 
 ```sh
-brew install libusb
+brew install libusb macmon
 make
 ./mimo --self-test
 ./mimo dashboard
@@ -70,19 +70,61 @@ An empty message clears the panel.
 
 ## Dashboard
 
+Run these commands from the project directory. Restart the dashboard after editing a file.
+
+```sh
+./mimo dashboard                      # config.json or built-in defaults
+./mimo dashboard --config news.json   # News instead of agent counts
+./mimo dashboard --config mixed.json  # Rotate the middle and bottom widgets
+```
+
+Use [config.example.json](config.example.json) as a starting point for your private `config.json`. An explicit file replaces the local file. Missing settings use built-in defaults. The default layout shows `clock-weather`, `agents` and `system` in 80, 200 and 200 pixel areas.
+
+```json
+{
+  "layout": {
+    "top": "clock-weather",
+    "middle": ["agents", "news"],
+    "bottom": ["system", "codex"]
+  },
+  "rotate": 20
+}
+```
+
+Each slot accepts one widget name or an ordered array of distinct names. Arrays advance every `rotate` seconds (1–86400). Only widgets in the layout start collectors. Rotating widgets keep collecting while hidden.
+
+`heights` sets the top, middle and bottom areas in pixels. The three positive integers must total 480. The default is `[80, 200, 200]`.
+
+| Setting | Default | Options |
+| --- | --- | --- |
+| `news.category` | `top` | `top`, `nation`, `world`, `business`, `technology`, `science`, `sports` |
+| `news.limit` | 10 | 1–100 headlines |
+| `news.refresh` | 300 | 60–86400 seconds between feed requests |
+| `news.rotate` | 10 | 1–86400 seconds of visible time per group of up to four headlines |
+| `system.interval` | 2 | 1–60 seconds per sample |
+| `system.metrics` | `["cpu", "ram", "power"]` | Ordered subset of these metrics |
+
+The news widget displays headlines from [Google News Korea](https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko) at 24 pt. Each row pairs a headline with its right-aligned publisher. Long headlines end with an ellipsis. It keeps the last successful feed in memory if a refresh fails.
+
 The clock uses Korean Standard Time. The dashboard reads the following optional commands from your PATH. A dash indicates unavailable data.
 
 - `orca` counts agents across local and paired remote environments. Each host polls independently. After a response, the dashboard waits 15 seconds if agents are working or waiting, or 60 seconds if the host is idle. New work on an idle host may take a minute to appear. Failed hosts retry after 15, 30, 60 and then 120 seconds. **일부 집계** indicates that some hosts are missing from the total. The paired environment list refreshes every 5 minutes.
 - `rex` counts local sessions, windows and panes. It waits 30 seconds between polls.
-- `codexbar` reports Codex usage and reset times for the 5-hour and 7-day windows.
+- `codexbar` supplies the optional `codex` widget with 5-hour and weekly usage and reset times.
+- [macmon](https://github.com/vladkens/macmon) streams CPU usage, used RAM and system power every 2 seconds. The graphs show the last 30 samples. CPU and RAM use fixed scales. The power scale adjusts to the recent peak. Tested with macmon 0.12.3.
 
 Weather data comes from [Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The dashboard sends the configured coordinates every 10 minutes and converts weather codes into SF Symbols.
 
-The default location is Gangnam-gu, Seoul. To change it, create an untracked `location.local.h` with both definitions and rebuild with `make -B`.
+The default location is Gangnam-gu, Seoul. Set all three weather fields in the selected JSON file. The dashboard no longer reads `location.local.h`.
 
-```objc
-#define LOCATION_NAME @"서울시 강남구"
-#define LOCATION_QUERY "latitude=37.5172&longitude=127.0473"
+```json
+{
+  "weather": {
+    "location": "서울시 강남구",
+    "latitude": 37.5172,
+    "longitude": 127.0473
+  }
+}
 ```
 
 The USB implementation follows the [Linux DRM udl protocol and display timing code](https://github.com/torvalds/linux/tree/v6.6/drivers/gpu/drm/udl).

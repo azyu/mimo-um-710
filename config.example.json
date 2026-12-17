@@ -1,0 +1,32 @@
+{
+  "layout": {
+    "top": "clock-weather",
+    "middle": "agents",
+    "bottom": "system"
+  },
+  "rotate": 20,
+  "weather": {
+    "location": "서울시 강남구",
+    "latitude": 37.5172,
+    "longitude": 127.0473
+  },
+  "news": {
+    "category": "top",
+    "limit": 10,
+    "refresh": 300,
+    "rotate": 10
+  },
+  "system": {
+    "interval": 2,
+    "metrics": [
+      "cpu",
+      "ram",
+      "power"
+    ]
+  },
+  "heights": [
+    80,
+    200,
+    200
+  ]
+}

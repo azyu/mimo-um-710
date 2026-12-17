@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 
-void startDashboard(void);
+NSDictionary *loadConfig(NSString *path);
+void startDashboard(NSDictionary *config);
 void drawDashboard(void);
 void testDashboard(void);

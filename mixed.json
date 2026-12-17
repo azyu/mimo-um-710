@@ -1,0 +1,19 @@
+{
+  "layout": {
+    "top": "clock-weather",
+    "middle": [
+      "agents",
+      "news"
+    ],
+    "bottom": [
+      "system",
+      "codex"
+    ]
+  },
+  "rotate": 20,
+  "heights": [
+    80,
+    200,
+    200
+  ]
+}

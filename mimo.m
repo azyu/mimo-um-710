@@ -136,12 +136,17 @@ int main(int argc, char **argv) {
             testDashboard();
             return 0;
         }
-        if (argc > 2 || (argc == 1 && isatty(0))) errx(1, "Usage: mimo dashboard or mimo 'text' or command | mimo");
-        NSString *text = argc == 2 ? [NSString stringWithUTF8String:argv[1]] :
+        BOOL dashboard = argc >= 2 && !strcmp(argv[1], "dashboard");
+        BOOL custom = dashboard && argc == 4 && !strcmp(argv[2], "--config");
+        if ((argc > 2 && !custom) || (argc == 1 && isatty(0)))
+            errx(1, "Usage: mimo dashboard [--config FILE] or mimo 'text' or command | mimo");
+        NSString *text = argc >= 2 ? [NSString stringWithUTF8String:argv[1]] :
             [[NSString alloc] initWithData:NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
                                   encoding:NSUTF8StringEncoding];
         if (!text) errx(1, "Expected UTF-8");
-        BOOL dashboard = argc == 2 && [text isEqual:@"dashboard"];
+        NSString *path = custom ? [NSString stringWithUTF8String:argv[3]] : nil;
+        if (custom && !path.length) errx(1, "Expected a UTF-8 config path");
+        NSDictionary *settings = dashboard ? loadConfig(path) : nil;
         check(libusb_init(NULL), 0, "init");
         libusb_device_handle *dev = libusb_open_device_with_vid_pid(NULL, 0x17e9, 0x401a);
         if (!dev) errx(1, "Cannot open MiMo 17e9:401a");
@@ -163,7 +168,7 @@ int main(int argc, char **argv) {
         const uint8_t timing[] = {0xe4,0x0c,0x20,0,0x31,0xe0,0x19,0x10,0x28,0x80,0x13,0};
         if (memcmp(edid + 54, timing, sizeof timing)) errx(1, "Unsupported panel timing");
         enablePanel(dev);
-        if (dashboard) startDashboard();
+        if (dashboard) startDashboard(settings);
         NSData *previous = nil;
         do {
             @autoreleasepool {
