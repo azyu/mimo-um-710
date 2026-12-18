@@ -374,7 +374,7 @@ static void drawClock(NSDictionary *snapshot, NSDate *now, NSInteger seconds, BO
     label([fmt stringFromDate:now], compact ? 28 : 26, compact ? 2 : 21, compact ? 26 : 34, ink);
     fmt.dateFormat = @"HH:mm";
     label([fmt stringFromDate:now], compact ? 520 : 510, 0, compact ? 62 : 70, ink);
-    if (!compact) drawSeconds(seconds);
+    drawSeconds(seconds);
     NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
     style.lineBreakMode = NSLineBreakByTruncatingTail;
     [settings[@"weather"][@"location"] drawInRect:NSMakeRect(28, 480-(compact ? 73 : 115), compact ? 120 : 182, 28)
@@ -500,7 +500,7 @@ static void drawNews(NSArray *items, NSUInteger page) {
     right.alignment = NSTextAlignmentRight;
     NSDictionary *publisher = @{NSFontAttributeName:[NSFont systemFontOfSize:18 weight:NSFontWeightMedium],
                                 NSForegroundColorAttributeName:color(mint), NSParagraphStyleAttributeName:right};
-    NSUInteger rows = MIN(4UL, items.count);
+    NSUInteger rows = MIN(5UL, items.count);
     for (NSUInteger row = 0; row < rows; row++) {
         NSDictionary *item = items[(page * rows + row) % items.count];
         NSString *source = [item[@"source"] length] ? [NSString stringWithFormat:@"[%@]", item[@"source"]] : @"";
@@ -555,7 +555,7 @@ void drawDashboard(void) {
         BOOL middle = news || [widget isEqual:@"agents"];
         BOOL compactClock = clock && heights[i] <= 100;
         int center = compactClock ? heights[i]/2 : clock ? 64 : middle ? 209 : 385;
-        CGFloat scale = compactClock ? 1 : MIN(1, heights[i] / (clock ? 127.0 : middle ? 140.0 : 176.0));
+        CGFloat scale = compactClock ? 1 : MIN(1, heights[i] / (clock ? 127.0 : news ? 182.0 : middle ? 140.0 : 176.0));
         [NSGraphicsContext saveGraphicsState];
         NSRectClip(NSMakeRect(0, 480-tops[i]-heights[i], 800, heights[i]));
         CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;

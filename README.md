@@ -100,7 +100,7 @@ Each slot accepts one widget name or an ordered array of distinct names. Arrays 
 | `news.category` | `top` | `top`, `nation`, `world`, `business`, `technology`, `science`, `sports` |
 | `news.limit` | 10 | 1–100 headlines |
 | `news.refresh` | 300 | 60–86400 seconds between feed requests |
-| `news.rotate` | 10 | 1–86400 seconds of visible time per group of up to four headlines |
+| `news.rotate` | 10 | 1–86400 seconds of visible time per group of up to five headlines |
 | `system.interval` | 2 | 1–60 seconds per sample |
 | `system.metrics` | `["cpu", "ram", "power"]` | Ordered subset of these metrics |
 
