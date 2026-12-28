@@ -59,7 +59,7 @@ struct Editor: View {
             Spacer()
             if studio.dirty {
                 Text("편집 중").font(.callout).foregroundStyle(.secondary)
-                Button("되돌리기") { studio.edit { $0 = studio.saved } }.buttonStyle(.borderless)
+                Button("되돌리기") { studio.edit { $0 = studio.saved } }
             }
             Button("적용") { studio.apply() }
                 .keyboardShortcut("s").disabled(!studio.dirty).help("저장하고 현재 출력에 적용  ⌘S")

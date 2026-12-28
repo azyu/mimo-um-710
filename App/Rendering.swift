@@ -68,35 +68,45 @@ struct DashboardScreen: View {
     private let background = Color(red: 9/255, green: 14/255, blue: 22/255)
     private let line = Color(red: 37/255, green: 50/255, blue: 68/255)
 
+    fileprivate func widget(at i: Int) -> WidgetView {
+        WidgetView(widget: state.widgets[i], tile: layout.tiles[i], settings: layout.settings,
+                   snapshot: snapshot, date: date, page: state.page)
+    }
+
+    fileprivate func tileView(at i: Int) -> some View {
+        let tile = layout.tiles[i]
+        return widget(at: i)
+            .frame(width: CGFloat(tile.width), height: CGFloat(tile.height))
+            .background(background)
+            .clipped()
+            .overlay(alignment: .top) {
+                if tile.y > 0 { line.frame(height: 2).padding(.horizontal, 16) }
+            }
+            .overlay(alignment: .leading) {
+                if tile.x > 0 { line.frame(width: 2).padding(.vertical, 12) }
+            }
+            .environment(\.colorScheme, .dark)
+    }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             background
             ForEach(layout.tiles.indices, id: \.self) { i in
                 let tile = layout.tiles[i]
-                WidgetView(widget: state.widgets[i], tile: tile, settings: layout.settings,
-                           snapshot: snapshot, date: date, page: state.page)
-                    .frame(width: CGFloat(tile.width), height: CGFloat(tile.height))
-                    .background(background)
-                    .clipped()
-                    .overlay(alignment: .top) {
-                        if tile.y > 0 { line.frame(height: 2).padding(.horizontal, 16) }
-                    }
-                    .overlay(alignment: .leading) {
-                        if tile.x > 0 { line.frame(width: 2).padding(.vertical, 12) }
-                    }
-                    .offset(x: CGFloat(tile.x), y: CGFloat(tile.y))
+                tileView(at: i).offset(x: CGFloat(tile.x), y: CGFloat(tile.y))
             }
         }
         .frame(width: 800, height: 480)
-        .environment(\.colorScheme, .dark)
     }
 
-    @MainActor func render() -> CGImage? {
-        let renderer = ImageRenderer(content: self)
+    @MainActor fileprivate static func rasterize(_ view: some View) -> CGImage? {
+        let renderer = ImageRenderer(content: view)
         renderer.scale = 1
         renderer.isOpaque = true
         return renderer.cgImage
     }
+
+    @MainActor func render() -> CGImage? { Self.rasterize(self) }
 
     static func waitingPreview(for draft: DashboardLayout) -> Self {
         var snapshot = sample
@@ -107,19 +117,16 @@ struct DashboardScreen: View {
         return Self(layout: layout, state: state, snapshot: snapshot, date: Date())
     }
 
+    fileprivate static func bitmap() -> CGContext? {
+        CGContext(data: nil, width: 800, height: 480, bitsPerComponent: 8, bytesPerRow: 800 * 4,
+                  space: CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)
+    }
+
     static func rgba(_ image: CGImage) -> Data? {
-        guard image.width == 800, image.height == 480 else { return nil }
-        var pixels = Data(count: 800 * 480 * 4)
-        let drawn = pixels.withUnsafeMutableBytes { bytes in
-            guard let buffer = CGContext(data: bytes.baseAddress, width: 800, height: 480,
-                                         bitsPerComponent: 8, bytesPerRow: 800 * 4,
-                                         space: CGColorSpaceCreateDeviceRGB(),
-                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue |
-                                            CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
-            buffer.draw(image, in: CGRect(x: 0, y: 0, width: 800, height: 480))
-            return true
-        }
-        return drawn ? pixels : nil
+        guard image.width == 800, image.height == 480, let buffer = bitmap() else { return nil }
+        buffer.draw(image, in: CGRect(x: 0, y: 0, width: 800, height: 480))
+        return buffer.data.map { Data(bytes: $0, count: buffer.bytesPerRow * buffer.height) }
     }
 
     static let sample: [String: Any] = {
@@ -157,7 +164,7 @@ struct DashboardScreen: View {
             "weather": ["symbol": "cloud.sun.fill", "temp": "8.4°C", "humidity": "42%", "wind": "2.1 m/s"],
             "hourly": hourly, "daily": daily,
             "now-playing": ["state": "playing", "title": "Soft Horizon", "artist": "Mimo Trio",
-                            "album": "After the Rain", "position": 84, "duration": 222] as [String: Any],
+                            "album": "After the Rain", "position": 84, "duration": 222, "titleStart": now] as [String: Any],
             "calendar": ["state": "ready", "events": events] as [String: Any],
             "orca": ["counts": [3, 0, 12], "partial": false] as [String: Any],
             "rex": [4, 8, 16], "metrics": metrics,
@@ -173,4 +180,58 @@ struct DashboardScreen: View {
             ]
         ]
     }()
+}
+
+@MainActor
+final class DashboardRenderer {
+    private let buffer = DashboardScreen.bitmap()
+    private var frames: [CGRect] = []
+    private var inputs: [NSArray] = []
+    private var image: CGImage?
+    private var pixels: Data?
+
+    func render(_ screen: DashboardScreen) -> CGImage? {
+        guard let buffer else { return nil }
+        let next = screen.layout.tiles.map { tile in
+            CGRect(x: tile.x, y: 480 - tile.y - tile.height, width: tile.width, height: tile.height)
+        }
+        let values = next.indices.map { screen.widget(at: $0).renderInputs }
+        if frames != next || image == nil {
+            guard let full = screen.render() else { return nil }
+            buffer.draw(full, in: CGRect(x: 0, y: 0, width: 800, height: 480))
+        } else {
+            let changed = next.indices.filter { i in
+                values[i] != inputs[i] && !next.dropFirst(i + 1).contains { $0.contains(next[i]) }
+            }
+            if changed.isEmpty { return image }
+            for i in changed {
+                guard let tile = DashboardScreen.rasterize(screen.tileView(at: i)) else {
+                    image = nil
+                    pixels = nil
+                    return nil
+                }
+                buffer.saveGState()
+                // Each higher tile is opaque. Preserve its pixels even when the tile below changes.
+                for rect in next.dropFirst(i + 1) where rect.intersects(next[i]) {
+                    buffer.addRect(next[i])
+                    buffer.addRect(rect)
+                    buffer.clip(using: .evenOdd)
+                }
+                buffer.draw(tile, in: next[i])
+                buffer.restoreGState()
+            }
+        }
+        frames = next
+        inputs = values
+        pixels = nil
+        image = buffer.makeImage()
+        return image
+    }
+
+    func rgba() -> Data? {
+        if let pixels { return pixels }
+        guard image != nil, let buffer, let bytes = buffer.data else { return nil }
+        pixels = Data(bytes: bytes, count: buffer.bytesPerRow * buffer.height)
+        return pixels
+    }
 }

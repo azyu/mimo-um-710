@@ -16,6 +16,7 @@ struct MimoTests {
         checkPermissions()
         checkCanvas()
         checkPlayback()
+        checkIncrementalRendering()
         let fiveWidgets = try DashboardLayout(data: Data(contentsOf: URL(fileURLWithPath: "five-widgets.json")))
         let daily = try DashboardLayout(data: Data(contentsOf: URL(fileURLWithPath: "daily.json")))
         precondition(fiveWidgets.preset == .custom && fiveWidgets.focusOnWait)
@@ -118,6 +119,33 @@ struct MimoTests {
             missing[key] = nil
             precondition(changedTiles(preview, render(missing)) == widgets, "Unexpected tile change without \(key)")
         }
+        let longTitle = "여름 저녁의 산책 — A Long Walk by the River (Live)"
+        func music(_ title: String, after seconds: Double, paused: Bool = false) -> CGImage {
+            var snapshot = sample
+            var song = sample["now-playing"] as! [String: Any]
+            song["title"] = title
+            song["titleStart"] = date.addingTimeInterval(-seconds)
+            song["state"] = paused ? "paused" : "playing"
+            snapshot["now-playing"] = song
+            return render(snapshot)
+        }
+        let start = music(longTitle, after: 0)
+        let motion = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        precondition(changedTiles(start, music(longTitle, after: 1)).isEmpty)
+        let moved = music(longTitle, after: 4)
+        precondition(changedTiles(moved, music(longTitle, after: 4.9)).isEmpty)
+        precondition(changedTiles(start, moved) == (motion ? [.nowPlaying] : []))
+        let a = DashboardScreen.rgba(start)!, b = DashboardScreen.rgba(moved)!
+        for y in 0..<240 {
+            let width = (60..<112).contains(y) ? 160 : 400
+            let row = (y * 800 * 4)..<((y * 800 + width) * 4)
+            precondition(row.allSatisfy { abs(Int(a[$0]) - Int(b[$0])) <= 2 }, "Scroll moved content outside the title")
+        }
+        for (title, paused) in [("봄", false), (longTitle, true)] {
+            let first = music(title, after: 0, paused: paused)
+            let next = music(title, after: 4, paused: paused)
+            precondition(changedTiles(first, next).isEmpty)
+        }
         layout.settings.showEvents = true
         let schedule = render(sample)
         var empty = sample
@@ -183,7 +211,11 @@ struct MimoTests {
         let panelLayout = studio.saved
         studio.add(.news)
         precondition(studio.pendingSources && studio.saved == panelLayout)
+        var notifications = 0
+        let updates = studio.objectWillChange.sink { notifications += 1 }
         RunLoop.main.run(until: Date().addingTimeInterval(2.3))
+        updates.cancel()
+        precondition(notifications == 0, "A healthy USB stream kept updating the closed editor")
         precondition(studio.connected && dashboardSnapshot()["news"] == nil)
         print("Studio output active, local metrics available: \(dashboardSnapshot()["metrics"] != nil)")
         studio.reconnect()

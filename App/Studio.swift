@@ -43,8 +43,12 @@ final class Studio: ObservableObject {
     private var numberField: AnyKeyPath?
     private var outputTime = Playback()
     private var editingTime = Playback()
+    private let outputRenderer = DashboardRenderer()
+    private var draftRenderer: DashboardRenderer?
     private var timer: Timer?
-    var editorVisible = false
+    var editorVisible = false {
+        didSet { if editorVisible { refresh() } }
+    }
     private var displayActivity: NSObjectProtocol?
     private let output = PanelOutput()
     private var previewWasLive = false
@@ -263,22 +267,27 @@ final class Studio: ObservableObject {
         let outputLayout = saved.outputLayout(snapshot: snapshot)
         let state = outputTime.state(for: outputLayout, snapshot: snapshot)
         let canSend = send && live && !busy && now >= retryAt
+        let needsPreview = editorVisible || !send
         let separatePreview = dirty || outputLayout != saved
         var frame: CGImage?
-        if !separatePreview || canSend {
-            frame = DashboardScreen(layout: outputLayout, state: state, snapshot: snapshot, date: now).render()
+        if canSend || (needsPreview && !separatePreview) {
+            frame = outputRenderer.render(DashboardScreen(layout: outputLayout, state: state, snapshot: snapshot, date: now))
         }
         if separatePreview {
             let data = pendingSources ? DashboardScreen.sample : snapshot
             let edited = editingTime.state(for: draft, snapshot: data)
-            playback = edited
-            preview = DashboardScreen(layout: draft, state: edited, snapshot: data, date: now).render()
-        } else {
+            if needsPreview {
+                playback = edited
+                if draftRenderer == nil { draftRenderer = DashboardRenderer() }
+                preview = draftRenderer?.render(DashboardScreen(layout: draft, state: edited, snapshot: data, date: now))
+            }
+        } else if needsPreview {
+            draftRenderer = nil
             playback = state
             preview = frame
         }
         guard canSend else { return }
-        guard let frame, let pixels = DashboardScreen.rgba(frame) else {
+        guard let frame, let pixels = outputRenderer.rgba() else {
             usbError = "화면을 렌더링할 수 없습니다."
             connected = false
             return
@@ -289,9 +298,11 @@ final class Studio: ObservableObject {
             guard let self else { return }
             self.busy = false
             guard epoch == self.generation else { return }
-            self.connected = error == nil
-            self.usbError = error
-            self.focusedOutput = error == nil && state.priority && outputLayout.focusOnWait ? frame : nil
+            let connected = error == nil
+            if self.connected != connected { self.connected = connected }
+            if self.usbError != error { self.usbError = error }
+            let focused = self.editorVisible && connected && state.priority && outputLayout.focusOnWait ? frame : nil
+            if self.focusedOutput !== focused { self.focusedOutput = focused }
             if error != nil { self.retryAt = Date().addingTimeInterval(4) }
         }
     }

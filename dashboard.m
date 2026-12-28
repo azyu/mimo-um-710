@@ -612,7 +612,7 @@ static void drawForecast(NSDictionary *snapshot, BOOL weekly, int top, int heigh
 }
 
 static void drawMusic(NSDictionary *song, NSDate *now, int top, int height) {
-    int center = top + height/2, size = MIN(136, height-14);
+    int center = top + height/2, size = MIN(160, height-10);
     NSString *state = song[@"state"];
     if (!song[@"title"]) {
         NSString *message = [state isEqual:@"denied"] ? @"음악 앱 자동화 권한이 필요합니다" :
@@ -627,11 +627,28 @@ static void drawMusic(NSDictionary *song, NSDate *now, int top, int height) {
     else icon(@"music.note", 28+size/6, size*2/3, rose, center);
     BOOL compact = height < 74;
     int x = size+46, step = MIN(44, (height-6)/3), y = center-(compact ? 3 : step);
-    int titleWidth = (compact ? 608 : 772) - x - 30;
+    int titleX = x+30, titleWidth = (compact ? 608 : 772) - titleX;
     icon([state isEqual:@"paused"] ? @"pause.fill" : @"play.fill", x, MIN(21, size), rose, y);
     NSString *title = song[@"title"], *artist = song[@"artist"];
-    if (compact && artist.length) title = [title stringByAppendingFormat:@"  ·  %@", artist];
-    centered(title, x+30+titleWidth/2, y, titleWidth, compact ? 20 : MIN(31, step*0.8), ink);
+    int titleSize = compact ? 20 : MIN(31, step*0.8);
+    NSDictionary *attrs = @{NSFontAttributeName:[NSFont monospacedDigitSystemFontOfSize:titleSize weight:NSFontWeightSemibold],
+                            NSForegroundColorAttributeName:color(ink)};
+    NSSize text = [title sizeWithAttributes:attrs];
+    if (compact && artist.length && text.width > titleWidth) {
+        int artistWidth = titleWidth/3;
+        centered(artist, 608-artistWidth/2, y, artistWidth, 17, muted);
+        titleWidth -= artistWidth + 12;
+    } else if (compact && artist.length && text.width + [@"  ·  …" sizeWithAttributes:attrs].width <= titleWidth) {
+        title = [title stringByAppendingFormat:@"  ·  %@", artist];
+    }
+    double offset = musicTitleOffset(song, now, text.width-titleWidth);
+    if (offset >= 0) {
+        [NSGraphicsContext saveGraphicsState];
+        int lineHeight = compact ? height-10 : step;
+        NSRectClip(NSMakeRect(titleX, 480-y-lineHeight/2, titleWidth, lineHeight));
+        [title drawAtPoint:NSMakePoint(titleX-offset, 480-y-text.height/2) withAttributes:attrs];
+        [NSGraphicsContext restoreGraphicsState];
+    } else centered(title, titleX+titleWidth/2, y, titleWidth, titleSize, ink);
     double duration = [song[@"duration"] doubleValue], position = musicPosition(song, now);
     NSString *time = musicTime(position);
     if (duration > 0) time = [time stringByAppendingFormat:@" / %@", musicTime(duration)];
@@ -648,7 +665,7 @@ static void drawMusic(NSDictionary *song, NSDate *now, int top, int height) {
     if (duration > 0) {
         int thickness = compact ? 3 : 6;
         bar(x, baseline-thickness/2, right-x, thickness, line);
-        bar(x, baseline-thickness/2, lround((right-x)*position/duration), thickness, rose);
+        bar(x, baseline-thickness/2, lround((right-x)*position/duration), thickness, [state isEqual:@"paused"] ? 0xffffff : rose);
     }
 }
 
@@ -900,6 +917,27 @@ void drawDashboard(void) {
 
 void testDashboard(void) {
     testPersonalSources();
+    NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL pixelsWide:800 pixelsHigh:480
+        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:3200 bitsPerPixel:32];
+    [NSGraphicsContext saveGraphicsState];
+    NSGraphicsContext.currentContext = [NSGraphicsContext graphicsContextWithBitmapImageRep:bitmap];
+    NSDate *now = NSDate.date;
+    NSString *longText = @"0123456789 0123456789 0123456789 0123456789 0123456789 0123456789";
+    BOOL (^musicMoves)(NSString *, NSString *) = ^BOOL(NSString *title, NSString *state) {
+        NSDictionary *song = @{@"state":state, @"titleStart":now, @"title":title, @"artist":longText};
+        bar(0, 0, 800, 40, 0x090e16);
+        drawMusic(song, now, 0, 40);
+        NSData *before = [NSData dataWithBytes:bitmap.bitmapData length:3200 * 40];
+        bar(0, 0, 800, 40, 0x090e16);
+        drawMusic(song, [now dateByAddingTimeInterval:4], 0, 40);
+        return memcmp(before.bytes, bitmap.bitmapData, before.length) != 0;
+    };
+    assert(!musicMoves(@"Short", @"playing") && !musicMoves(longText, @"paused"));
+    assert(musicMoves(longText, @"playing") == !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion);
+    drawMusic(@{@"state":@"paused", @"title":@"Short", @"position":@30, @"duration":@60}, now, 0, 40);
+    const uint8_t *progress = bitmap.bitmapData + 34 * bitmap.bytesPerRow + 120 * 4;
+    assert(progress[0] == 255 && progress[1] == 255 && progress[2] == 255);
+    [NSGraphicsContext restoreGraphicsState];
     NSDictionary *empty = @{@"slots":@[]};
     startDashboard(empty);
     DashboardCollectors *previous = collectors;

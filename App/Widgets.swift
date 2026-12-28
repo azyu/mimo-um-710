@@ -37,6 +37,36 @@ struct WidgetView: View {
     private var scale: CGFloat { CGFloat(tile.textScale) / 100 }
     private var tint: Color? { tile.accent.color }
 
+    var renderInputs: NSArray {
+        let values: [Any?]
+        switch widget {
+        case .clock:
+            values = [floor(date.timeIntervalSince1970), settings.location, snapshot["weather"]]
+        case .calendar:
+            let today = calendarMonth(date)
+            values = [today.year, today.month, today.day, settings.showEvents, settings.showEvents ? snapshot["calendar"] : nil]
+        case .daily:
+            values = [settings.location, snapshot["weather"], snapshot["hourly"], snapshot["daily"]]
+        case .weekly:
+            values = [settings.location, snapshot["daily"]]
+        case .agents:
+            values = [snapshot["orca"], snapshot["rex"]]
+        case .system:
+            values = [settings.metrics, snapshot["metrics"]]
+        case .news:
+            values = [page, snapshot["news"]]
+        case .codex:
+            values = [snapshot["codex"]]
+        case .nowPlaying:
+            let song = snapshot["now-playing"] as? [String: Any] ?? [:]
+            let music = MusicLayout(self, song)
+            let position = music.showProgress || music.inlineProgress ? musicPosition(song, date) : nil
+            values = [song["state"], song["title"], song["artist"], song["album"], song["artwork"],
+                      music.duration, position, music.offset]
+        }
+        return ([widget.rawValue, tile.accent.rawValue, tile.textScale] + values) as NSArray
+    }
+
     var body: some View {
         Group {
             switch widget {
@@ -135,49 +165,88 @@ struct WidgetView: View {
         .font(font(size))
     }
 
+    private struct MusicLayout {
+        let duration: Double
+        let showProgress, inlineProgress, portrait: Bool
+        let cover, size, gap, titleWidth, overflow, offset: CGFloat
+        let titleFont: NSFont
+
+        init(_ view: WidgetView, _ song: [String: Any]) {
+            let w = view.w, h = view.h
+            duration = (song["duration"] as? NSNumber)?.doubleValue ?? 0
+            showProgress = duration > 0 && h >= 96 && w >= 160
+            inlineProgress = !showProgress && duration > 0 && w >= 410
+            portrait = h >= 300 && h > w
+            cover = portrait ? min(w * 0.75, CGFloat(view.tile.height) / 2) : min(w * 0.38, h * (showProgress ? 0.68 : 0.96), 224)
+            size = max(13, min(35, h * (h < 96 ? 0.34 : 0.15), w * 0.07))
+            gap = min(22, w * 0.045)
+            titleWidth = portrait ? w : w - cover - gap - (inlineProgress ? w * 0.4 + gap : 0)
+            titleFont = NSFont.monospacedDigitSystemFont(ofSize: size * view.scale, weight: .bold)
+            let title = song["title"] as? NSString ?? ""
+            overflow = title.size(withAttributes: [.font: titleFont]).width - titleWidth
+            offset = musicTitleOffset(song, view.date, overflow)
+        }
+    }
+
+    @ViewBuilder private func musicTitle(_ title: String, _ music: MusicLayout) -> some View {
+        let offset = music.offset
+        if offset >= 0 {
+            Text(title).fixedSize().offset(x: -offset)
+                .frame(width: music.titleWidth, alignment: .leading).clipped()
+                .mask {
+                    HStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .white], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: min(12, offset))
+                        Color.white
+                        LinearGradient(colors: [.white, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: min(12, max(0, music.overflow - offset)))
+                    }
+                }
+        } else {
+            Text(title)
+        }
+    }
+
     @ViewBuilder private var nowPlaying: some View {
         let song = snapshot["now-playing"] as? [String: Any] ?? [:]
         let state = song["state"] as? String
         let color = tint ?? coral
         if let title = song["title"] as? String, state == "playing" || state == "paused" {
             let paused = state == "paused"
-            let duration = (song["duration"] as? NSNumber)?.doubleValue ?? 0
-            let showProgress = duration > 0 && h >= 96 && w >= 160
-            let portrait = h >= 300 && h > w
-            let cover = portrait ? min(w * 0.65, h * 0.45) : min(w * 0.32, h * (showProgress ? 0.6 : 0.9), 195)
-            let size = max(13, min(35, h * (h < 96 ? 0.34 : 0.15), w * 0.085))
-            let layout = portrait ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(spacing: min(22, w * 0.045)))
+            let progressColor = paused ? Color.white : color
+            let music = MusicLayout(self, song)
+            let layout = music.portrait ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(spacing: music.gap))
             VStack(spacing: min(20, h * 0.08)) {
                 layout {
                     Group {
                         if let artwork = song["artwork"] as? NSImage {
-                            Image(nsImage: artwork).resizable().scaledToFill()
+                            Image(nsImage: artwork).resizable().scaledToFit()
                         } else {
                             LinearGradient(colors: [color.opacity(0.75), lavender.opacity(0.3)],
                                            startPoint: .topLeading, endPoint: .bottomTrailing)
-                                .overlay { Image(systemName: "music.note").font(.system(size: cover * 0.48, weight: .bold)) }
+                                .overlay { Image(systemName: "music.note").font(.system(size: music.cover * 0.48, weight: .bold)) }
+                                .clipShape(RoundedRectangle(cornerRadius: music.cover * 0.14))
                         }
-                    }.frame(width: cover, height: cover).clipShape(RoundedRectangle(cornerRadius: cover * 0.14))
-                    VStack(alignment: portrait ? .center : .leading, spacing: min(6, h * 0.025)) {
-                        if h >= 140 && w >= 215 {
-                            heading(paused ? "일시 정지" : "지금 재생 중", color, size * 0.54)
-                        }
+                    }.frame(width: music.cover, height: music.cover)
+                    VStack(alignment: music.portrait ? .center : .leading, spacing: min(6, h * 0.025)) {
                         HStack(spacing: 5) {
-                            if paused && (h < 140 || w < 215) { Image(systemName: "pause.fill").foregroundStyle(color) }
-                            Text(title)
-                        }.font(font(size, .bold))
+                            if paused && !music.showProgress && !music.inlineProgress {
+                                Image(systemName: "pause.fill").foregroundStyle(color)
+                            }
+                            musicTitle(title, music)
+                        }.font(Font(music.titleFont)).minimumScaleFactor(1)
                         if h >= 55, let artist = song["artist"] as? String, !artist.isEmpty {
-                            Text(artist).font(font(max(13, size * 0.72))).foregroundStyle(color)
+                            Text(artist).font(font(max(13, music.size * 0.72))).foregroundStyle(color)
                         }
                         if h >= 150, let album = song["album"] as? String, !album.isEmpty {
-                            Text(album).font(font(max(12, size * 0.56))).foregroundStyle(muted)
+                            Text(album).font(font(max(12, music.size * 0.56))).foregroundStyle(muted)
                         }
-                    }.frame(maxWidth: .infinity, alignment: portrait ? .center : .leading)
-                    if !showProgress && duration > 0 && w >= 410 {
-                        musicProgress(song, duration, color).frame(width: w * 0.4)
+                    }.frame(maxWidth: .infinity, alignment: music.portrait ? .center : .leading)
+                    if music.inlineProgress {
+                        musicProgress(song, music.duration, progressColor).frame(width: w * 0.4)
                     }
                 }
-                if showProgress { musicProgress(song, duration, color) }
+                if music.showProgress { musicProgress(song, music.duration, progressColor) }
             }
         } else {
             let caption = switch state {

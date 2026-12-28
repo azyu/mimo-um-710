@@ -140,7 +140,7 @@ The app starts collection when you enable live preview or USB output. The CLI st
 | `clock-weather` | Shows Korea Standard Time and current weather. |
 | `weather-daily` | Shows the current temperature, today's low and high, and six hourly forecasts with precipitation chances starting at the next full hour. |
 | `weather-weekly` | Shows daily conditions, lows, highs and precipitation chances for seven days starting today. |
-| `now-playing` | Mimo reads the track title, artist and playback position from the running Music app on your Mac every 2 seconds. It needs macOS Automation permission and never launches Music. A music note replaces missing artwork. Pausing keeps the track visible. Stopping clears it. |
+| `now-playing` | Mimo reads the track title, artist and playback position from the running Music app on your Mac every 2 seconds. It needs macOS Automation permission and never launches Music. A music note replaces missing artwork. Long titles scroll in one-second steps during playback unless Reduce Motion is on. Pausing keeps the track visible and turns the filled part of the progress bar white. Stopping clears it. |
 | `calendar` | Highlights today in a monthly calendar without requiring permission. If you enable events, Mimo checks every 15 seconds for up to 3 events in progress or starting in the next 7 days. |
 | `agents` | `orca` counts working, waiting and completed agents across local and paired environments. Blocked agents count as waiting. `rex` counts local sessions, windows and panes every 30 seconds. |
 | `system` | [macmon](https://github.com/vladkens/macmon) reports frequency-adjusted CPU and GPU usage, used RAM, system power and average CPU temperature (`TEMP`, °C). Graphs show up to 30 samples. Only the power scale adjusts to recent peaks. |
@@ -212,7 +212,7 @@ Sources include the [Nanovision user manual, page 19](https://www.manualslib.com
 | Vertical timing | 480 active + 1 front porch + 3 sync + 21 back porch = 505 lines |
 | Nominal refresh | 33,000,000 / (1,056 × 505) ≈ 61.88 Hz |
 
-The panel refreshes independently of USB updates. The dashboard updates the clock every second. The shared USB driver sends changed 200-pixel blocks in batches of up to 32. A full RGB565 frame (65,536 colors) contains 768,000 bytes before command headers.
+The panel refreshes independently of USB updates. The dashboard updates the clock every second. When tile positions and sizes stay the same, the app redraws only widgets whose content has changed. The shared USB driver sends changed 200-pixel blocks in batches of up to 32. A full RGB565 frame (65,536 colors) contains 768,000 bytes before command headers.
 
 The USB implementation follows the [Linux DRM udl protocol and display timing code](https://github.com/torvalds/linux/tree/v6.6/drivers/gpu/drm/udl).
 

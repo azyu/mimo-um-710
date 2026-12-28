@@ -44,6 +44,21 @@ double musicPosition(NSDictionary<NSString *, id> *song, NSDate *date) {
     return duration ? MIN(position, duration) : position;
 }
 
+static double titleOffset(double elapsed, double distance) {
+    // Move at most 20 pixels per dashboard tick and hold each end for two frames.
+    double steps = ceil(distance / 20);
+    double cycle = 2 * (steps + 1);
+    double tick = fmod(floor(MAX(0, elapsed)), cycle);
+    return round(distance * MAX(0, MIN(tick - 1, cycle - tick)) / steps);
+}
+
+double musicTitleOffset(NSDictionary<NSString *, id> *song, NSDate *date, double overflow) {
+    NSDate *start = song[@"titleStart"];
+    if (overflow <= 0 || !start || ![song[@"state"] isEqual:@"playing"] ||
+        NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) return -1;
+    return titleOffset([date timeIntervalSinceDate:start], ceil(overflow));
+}
+
 NSString *musicTime(double seconds) {
     int value = (int)musicSeconds(seconds);
     return [NSString stringWithFormat:@"%d:%02d", value / 60, value % 60];
@@ -66,10 +81,16 @@ static NSImage *artworkImage(id raw) {
     return [raw isKindOfClass:NSData.class] ? [[NSImage alloc] initWithData:raw] : nil;
 }
 
-static NSDictionary *songDetails(NSString *state, NSArray *track, double position, double duration, NSImage *artwork) {
-    NSMutableDictionary *song = [@{@"state":state, @"title":track[0], @"artist":track[1], @"album":track[2],
+static NSDictionary *songDetails(NSString *state, NSArray *track, double position, double duration,
+                                 NSImage *artwork, NSDate *titleStart) {
+    NSString *title = [[track[0] componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet]
+                       componentsJoinedByString:@" "];
+    NSMutableDictionary *song = [@{@"state":state, @"title":title, @"artist":track[1], @"album":track[2],
                                    @"position":@(musicSeconds(position)), @"duration":@(musicSeconds(duration))} mutableCopy];
-    if ([state isEqual:@"playing"]) song[@"updated"] = NSDate.date;
+    if ([state isEqual:@"playing"]) {
+        song[@"updated"] = NSDate.date;
+        song[@"titleStart"] = titleStart;
+    }
     song[@"artwork"] = artwork;
     return song;
 }
@@ -98,6 +119,7 @@ static NSDictionary *calendarEntry(NSDate *now, NSDate *start, NSDate *end, NSSt
     NSArray *coverTrack;
     NSImage *cover;
     NSDate *coverAttempt;
+    NSDate *titleStart;
 }
 
 - (id)eventDidFail:(const AppleEvent *)event withError:(NSError *)error {
@@ -121,12 +143,15 @@ static NSDictionary *calendarEntry(NSDate *now, NSDate *start, NSDate *end, NSSt
         NSString *name = track.name;
         if (name.length) {
             NSArray *identity = @[name, track.artist ?: @"", track.album ?: @""];
-            if (![identity isEqual:coverTrack] || (!cover && coverAttempt.timeIntervalSinceNow < -30)) {
+            BOOL changed = ![identity isEqual:coverTrack];
+            if (changed || (!cover && coverAttempt.timeIntervalSinceNow < -30)) {
                 coverTrack = identity;
                 coverAttempt = NSDate.date;
                 cover = artworkImage(track.artworks.firstObject.rawData);
             }
-            song = songDetails(state, identity, music.playerPosition, track.duration, cover);
+            if ([state isEqual:@"paused"]) titleStart = nil;
+            else if (changed || !titleStart) titleStart = NSDate.date;
+            song = songDetails(state, identity, music.playerPosition, track.duration, cover, titleStart);
         } else state = @"unavailable";
     }
     music.delegate = nil;
@@ -198,11 +223,17 @@ void testPersonalSources(void) {
     assert(artworkImage(image).isValid && artworkImage(reference.value).isValid);
     assert(artworkImage(reference).isValid);
     assert(!artworkImage(nil) && !artworkImage(NSData.data));
-    NSMutableDictionary *song = [songDetails(playbackState('kPSP', NO), @[@"Title", @"Artist", @""], 59, 61, nil) mutableCopy];
-    assert([song[@"artist"] isEqual:@"Artist"] && !song[@"artwork"]);
+    NSMutableDictionary *song = [songDetails(playbackState('kPSP', NO), @[@"Title\nLive", @"Artist", @""],
+                                             59, 61, nil, now) mutableCopy];
+    assert([song[@"title"] isEqual:@"Title Live"] && [song[@"artist"] isEqual:@"Artist"] && !song[@"artwork"]);
+    assert(musicTitleOffset(song, later, 0) < 0);
+    assert(titleOffset(1, 48) == 0 && titleOffset(2, 48) == 16 && titleOffset(2.9, 48) == 16);
+    assert(titleOffset(4, 48) == 48 && titleOffset(5, 48) == 48);
+    assert(titleOffset(6, 48) == 32 && titleOffset(8, 48) == 0);
     song[@"updated"] = now;
     assert([musicTime(musicPosition(song, later)) isEqual:@"1:00"]);
     assert(musicPosition(song, [now dateByAddingTimeInterval:4]) == 61);
     song[@"state"] = playbackState('kPSp', NO);
+    assert(musicTitleOffset(song, later, 48) < 0);
     assert(musicPosition(song, later) == 59 && [musicTime(NAN) isEqual:@"0:00"]);
 }
