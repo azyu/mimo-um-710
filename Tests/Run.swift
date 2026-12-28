@@ -13,11 +13,16 @@ struct MimoTests {
     @MainActor static func run() throws {
         _ = NSApplication.shared
         try checkLayouts()
+        checkPermissions()
         checkCanvas()
         checkPlayback()
         let fiveWidgets = try DashboardLayout(data: Data(contentsOf: URL(fileURLWithPath: "five-widgets.json")))
+        let daily = try DashboardLayout(data: Data(contentsOf: URL(fileURLWithPath: "daily.json")))
         precondition(fiveWidgets.preset == .custom && fiveWidgets.focusOnWait)
-        precondition(Set(fiveWidgets.tiles.flatMap(\.widgets)) == Set(Widget.allCases))
+        precondition(daily.preset == .grid && !daily.settings.showEvents && daily.collectors["showEvents"] as? Bool == false)
+        precondition(daily.tiles.map(\.widgets) == [[.nowPlaying], [.daily], [.calendar], [.weekly]])
+        precondition(Set((fiveWidgets.tiles + daily.tiles).flatMap(\.widgets)) == Set(Widget.allCases))
+        try checkDaily(daily, date: Date())
         try checkStudio(example: fiveWidgets)
         let sample = DashboardScreen.sample
         var layout = DashboardLayout.initial
@@ -84,6 +89,48 @@ struct MimoTests {
             print("Reopened and transferred the classic layout")
         }
         print("Mimo tests passed")
+    }
+
+    @MainActor static func checkDaily(_ grid: DashboardLayout, date: Date) throws {
+        var layout = grid
+        let sample = DashboardScreen.sample
+        var clock = Playback()
+        let state = clock.state(for: grid, snapshot: sample, seconds: 0)
+        func render(_ snapshot: [String: Any]) -> CGImage {
+            DashboardScreen(layout: layout, state: state, snapshot: snapshot, date: date).render()!
+        }
+        func changedTiles(_ before: CGImage, _ after: CGImage) -> [Widget] {
+            let a = DashboardScreen.rgba(before)!, b = DashboardScreen.rgba(after)!
+            return grid.tiles.filter { tile in
+                (tile.y..<(tile.y + tile.height)).contains { y in
+                    let start = (y * 800 + tile.x) * 4
+                    let row = start..<(start + tile.width * 4)
+                    // Unchanged tiles can differ by one channel level from rendering roundoff.
+                    return row.contains { abs(Int(a[$0]) - Int(b[$0])) > 2 }
+                }
+            }.flatMap(\.widgets)
+        }
+        let preview = render(sample)
+        let affected: [String: [Widget]] = ["now-playing": [.nowPlaying], "hourly": [.daily],
+                                           "daily": [.daily, .weekly], "calendar": []]
+        for (key, widgets) in affected {
+            var missing = sample
+            missing[key] = nil
+            precondition(changedTiles(preview, render(missing)) == widgets, "Unexpected tile change without \(key)")
+        }
+        layout.settings.showEvents = true
+        let schedule = render(sample)
+        var empty = sample
+        empty["calendar"] = ["state": "ready", "events": []] as [String: Any]
+        let noEvents = render(empty)
+        empty["calendar"] = ["state": "denied", "events": []] as [String: Any]
+        precondition(changedTiles(preview, schedule) == [.calendar])
+        precondition(changedTiles(schedule, noEvents) == [.calendar])
+        precondition(changedTiles(noEvents, render(empty)) == [.calendar])
+        if CommandLine.arguments.contains("--screenshots") {
+            try savePNG(preview, name: "daily")
+            try savePNG(schedule, name: "daily-events")
+        }
     }
 
     @MainActor static func checkSystem(_ custom: DashboardLayout, date: Date) throws {
@@ -225,7 +272,14 @@ struct MimoTests {
             studio.edit { $0 = example }
             try capture(Editor(studio: studio), size: CGSize(width: 1290, height: 800), name: "editor-custom")
             try capture(Editor(studio: studio), size: CGSize(width: 1020, height: 624), name: "editor-small")
-            try capture(SourceSettings(settings: studio.draft.settings, update: { _ in }).background(Color(nsColor: .windowBackgroundColor)),
+            let permissions = PermissionManager { permission, _ in permission == .music ? .allowed : .needsRequest }
+            var settings = studio.draft.settings
+            settings.showEvents = true
+            let widgets: Set<Widget> = [.nowPlaying, .calendar]
+            permissions.refresh(widgets: widgets, showEvents: true)
+            waitForPermissions { permissions.status(for: .calendar) == .needsRequest && permissions.status(for: .music) == .allowed }
+            let sources = SourceSettings(settings: settings, widgets: widgets, update: { _ in }, permissions: permissions)
+            try capture(sources.background(Color(nsColor: .windowBackgroundColor)),
                         size: CGSize(width: 450, height: 590), name: "sources")
         }
     }

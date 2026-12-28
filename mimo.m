@@ -57,8 +57,10 @@ int main(int argc, char **argv) {
                 if (![panel sendFrame:render(dashboard ? nil : text) error:&error])
                     errx(1, "%s", error.localizedDescription.UTF8String);
                 if (dashboard) {
-                    double now = NSDate.date.timeIntervalSince1970;
-                    [NSThread sleepForTimeInterval:ceil(now) - now + 0.01];
+                    NSDate *next = [NSDate dateWithTimeIntervalSince1970:ceil(NSDate.date.timeIntervalSince1970) + 0.01];
+                    // NSRunningApplication refreshes on the main run loop. A loop with no sources returns early.
+                    [NSRunLoop.mainRunLoop runUntilDate:next];
+                    [NSThread sleepUntilDate:next];
                 }
             }
         } while (dashboard);

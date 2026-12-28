@@ -45,6 +45,10 @@ struct WidgetView: View {
             case .system: system
             case .news: news
             case .codex: codex
+            case .nowPlaying: nowPlaying
+            case .daily: forecast(weekly: false)
+            case .weekly: forecast(weekly: true)
+            case .calendar: calendar
             }
         }
         .foregroundStyle(ink)
@@ -76,6 +80,8 @@ struct WidgetView: View {
     private static let day = kst("yyyy년 M월 d일 EEEE")
     private static let time = kst("HH:mm:ss")
     private static let reset = kst("MM/dd  HH:mm")
+    private static let eventDate = kst("M/d")
+    private static let eventTime = kst("HH:mm")
 
     private var clock: some View {
         let wide = w >= 480
@@ -127,6 +133,238 @@ struct WidgetView: View {
             }
         }
         .font(font(size))
+    }
+
+    @ViewBuilder private var nowPlaying: some View {
+        let song = snapshot["now-playing"] as? [String: Any] ?? [:]
+        let state = song["state"] as? String
+        let color = tint ?? coral
+        if let title = song["title"] as? String, state == "playing" || state == "paused" {
+            let paused = state == "paused"
+            let duration = (song["duration"] as? NSNumber)?.doubleValue ?? 0
+            let showProgress = duration > 0 && h >= 96 && w >= 160
+            let portrait = h >= 300 && h > w
+            let cover = portrait ? min(w * 0.65, h * 0.45) : min(w * 0.32, h * (showProgress ? 0.6 : 0.9), 195)
+            let size = max(13, min(35, h * (h < 96 ? 0.34 : 0.15), w * 0.085))
+            let layout = portrait ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(spacing: min(22, w * 0.045)))
+            VStack(spacing: min(20, h * 0.08)) {
+                layout {
+                    Group {
+                        if let artwork = song["artwork"] as? NSImage {
+                            Image(nsImage: artwork).resizable().scaledToFill()
+                        } else {
+                            LinearGradient(colors: [color.opacity(0.75), lavender.opacity(0.3)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                                .overlay { Image(systemName: "music.note").font(.system(size: cover * 0.48, weight: .bold)) }
+                        }
+                    }.frame(width: cover, height: cover).clipShape(RoundedRectangle(cornerRadius: cover * 0.14))
+                    VStack(alignment: portrait ? .center : .leading, spacing: min(6, h * 0.025)) {
+                        if h >= 140 && w >= 215 {
+                            heading(paused ? "일시 정지" : "지금 재생 중", color, size * 0.54)
+                        }
+                        HStack(spacing: 5) {
+                            if paused && (h < 140 || w < 215) { Image(systemName: "pause.fill").foregroundStyle(color) }
+                            Text(title)
+                        }.font(font(size, .bold))
+                        if h >= 55, let artist = song["artist"] as? String, !artist.isEmpty {
+                            Text(artist).font(font(max(13, size * 0.72))).foregroundStyle(color)
+                        }
+                        if h >= 150, let album = song["album"] as? String, !album.isEmpty {
+                            Text(album).font(font(max(12, size * 0.56))).foregroundStyle(muted)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: portrait ? .center : .leading)
+                    if !showProgress && duration > 0 && w >= 410 {
+                        musicProgress(song, duration, color).frame(width: w * 0.4)
+                    }
+                }
+                if showProgress { musicProgress(song, duration, color) }
+            }
+        } else {
+            let caption = switch state {
+            case "denied": "음악 앱 자동화 권한 필요"
+            case "stopped": "재생 중인 음악 없음"
+            case "unavailable": "재생 정보 없음"
+            default: "음악 확인 중…"
+            }
+            HStack {
+                Image(systemName: "music.note").foregroundStyle(color)
+                Text(caption).foregroundStyle(muted)
+            }.font(font(min(24, h * 0.5, w * 0.09)))
+        }
+    }
+
+    private func musicProgress(_ song: [String: Any], _ duration: Double, _ color: Color) -> some View {
+        let position = musicPosition(song, date)
+        return HStack(spacing: 10) {
+            Text(musicTime(position))
+            Capsule().fill(muted.opacity(0.22)).frame(height: min(10, max(5, h * 0.044)))
+                .overlay(alignment: .leading) {
+                    GeometryReader { geo in
+                        Capsule().fill(color).frame(width: geo.size.width * position / duration)
+                    }
+                }
+            Text(musicTime(duration))
+        }.foregroundStyle(muted).font(font(max(13, min(19, w * 0.047, h * 0.12))))
+    }
+
+    @ViewBuilder private func forecast(weekly: Bool) -> some View {
+        let current = snapshot["weather"] as? [String: String]
+        let days = snapshot["daily"] as? [[String: String]] ?? []
+        let items = weekly ? days : snapshot["hourly"] as? [[String: String]] ?? []
+        let color = tint ?? (weekly ? seafoam : sky)
+        let wide = w >= 530 && h < 130
+        let detailed = h >= 135 && w >= 210
+        let columnWidth: CGFloat = detailed ? 42 : (weekly ? 62 : 54) * max(1, scale)
+        let count = min(items.count, max(1, Int((wide ? w - 160 : w) / columnWidth)))
+        let layout = wide ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 9))
+        layout {
+            if wide || detailed {
+                VStack(alignment: .leading, spacing: 5) {
+                    if detailed || h >= 56 {
+                        HStack {
+                            heading(weekly ? "주간 날씨" : "일간 날씨", color, min(19, w * 0.052, max(14, h * 0.14)))
+                            if !wide {
+                                Spacer(minLength: 4)
+                                Text(settings.location).font(font(min(17, h * 0.1))).foregroundStyle(muted)
+                            }
+                        }
+                    }
+                    if !weekly {
+                        HStack(spacing: 8) {
+                            if let symbol = current?["symbol"] { Image(systemName: symbol).foregroundStyle(amber) }
+                            Text(current?["temp"] ?? "—").fontWeight(.bold).layoutPriority(1)
+                            if !wide && w >= 250 {
+                                Spacer(minLength: 2)
+                                HStack(spacing: 6) {
+                                    Text("↓ " + (days.first?["low"] ?? "—")).foregroundStyle(sky)
+                                    Text("↑ " + (days.first?["high"] ?? "—")).foregroundStyle(amber)
+                                }.font(font(min(27, h * 0.14, w / (15 * scale))))
+                            }
+                        }.font(font(wide ? 20 : min(33, h * 0.16, w * 0.09, w / (10 * scale))))
+                    } else if wide {
+                        Text(settings.location).font(font(17)).foregroundStyle(color)
+                    }
+                }.frame(width: wide ? 142 : w, alignment: .leading)
+            } else if !weekly {
+                HStack(spacing: 6) {
+                    if w >= 365 * scale { Text(settings.location).foregroundStyle(color) }
+                    if let symbol = current?["symbol"] { Image(systemName: symbol).foregroundStyle(amber) }
+                    Text(current?["temp"] ?? "—")
+                    if w >= 185 * scale { Text((days.first?["low"] ?? "—") + " / " + (days.first?["high"] ?? "—")).foregroundStyle(muted) }
+                }.font(font(min(23, w * 0.14, h * 0.45)))
+            }
+            if weekly || detailed || wide || h >= 96 {
+                if count > 0 {
+                    HStack(spacing: 0) {
+                        ForEach(0..<count, id: \.self) { i in
+                            forecastColumn(items[i], weekly: weekly, color: color, detailed: detailed)
+                        }
+                    }
+                } else {
+                    Text(weekly ? "주간 예보 없음" : "시간별 예보 없음")
+                        .font(font(min(19, w * 0.11))).foregroundStyle(muted)
+                }
+            }
+        }
+    }
+
+    private func forecastColumn(_ item: [String: String], weekly: Bool, color: Color, detailed: Bool) -> some View {
+        let size = detailed ? min(22, w / (weekly ? 18 : 16), h * (weekly ? 0.1 : 0.09)) : min(17, max(13, h * 0.29))
+        let symbol = item["symbol"]
+        let icon = Image(systemName: symbol ?? "minus").foregroundStyle(symbol == nil ? muted : amber)
+        return VStack(spacing: detailed ? min(9, h * 0.03) : 1) {
+            HStack(spacing: 3) {
+                Text(item["label"] ?? "—").foregroundStyle(item["label"] == "오늘" ? color : muted)
+                if !detailed { icon }
+            }.font(font(size * 0.86))
+            if detailed { icon.font(font(size * 1.2)).frame(height: size * 1.6) }
+            if weekly && detailed {
+                Text(item["high"] ?? "—").font(font(min(size, w / (20 * scale)), .bold))
+                Text(item["low"] ?? "—").font(font(size * 0.88)).foregroundStyle(muted)
+            } else {
+                let range = (item["low"] ?? "—") + "/" + (item["high"] ?? "—")
+                Text(weekly ? range : item["temp"] ?? "—").font(font(size, .bold))
+            }
+            if detailed || h >= 62 {
+                Text(item["rain"] ?? "—").foregroundStyle(sky).font(font(size * 0.79))
+            }
+        }.padding(.horizontal, detailed ? 4 : 3).frame(maxWidth: .infinity)
+    }
+
+    private var calendar: some View {
+        let month = calendarMonth(date)
+        let color = tint ?? lavender
+        let showGrid = h >= (settings.showEvents && w < 340 ? 178 : 134) && w >= 168
+        let beside = w >= 340 && showGrid && h <= w
+        let events = settings.showEvents && (beside || h >= 74 || w >= 310)
+        let gridWidth = events && beside ? w * 0.55 : w
+        let agendaHeight = beside || h < 74 ? h : showGrid ? max(26, min(h - 156, 145)) : h * 0.56
+        let gridHeight = events && !beside ? h - agendaHeight - 6 : h
+        let layout = beside || h < 74 ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 6))
+        return layout {
+            if showGrid {
+                let weeks = (month.leadingDays + month.days + 6) / 7
+                let rowHeight = gridHeight / CGFloat(weeks + 2)
+                let size = min(24, rowHeight * 0.65, gridWidth / 13)
+                let todaySize = min(size, min(rowHeight, gridWidth / 7) * 0.6 / scale)
+                VStack(spacing: 0) {
+                    heading("\(month.year)년 \(month.month)월", color, min(23, size * 1.13))
+                        .frame(maxWidth: .infinity, alignment: .leading).frame(height: rowHeight)
+                    ForEach(0...weeks, id: \.self) { row in
+                        HStack(spacing: 0) {
+                            ForEach(0..<7, id: \.self) { column in
+                                let day = (row - 1) * 7 + column - month.leadingDays + 1
+                                let today = day == month.day
+                                let weekday = ["일", "월", "화", "수", "목", "금", "토"][column]
+                                let label = row == 0 ? weekday : (1...month.days).contains(day) ? String(day) : ""
+                                let text = column == 0 ? coral : column == 6 ? sky : row == 0 ? muted : ink
+                                Text(label).font(font(today ? todaySize : row == 0 ? size * 0.8 : size, today ? .bold : .semibold))
+                                    .foregroundStyle(today ? Color.black : text)
+                                    .frame(maxWidth: .infinity).frame(height: rowHeight)
+                                    .background { if today { Circle().fill(color).padding(0.5) } }
+                            }
+                        }
+                    }
+                }.frame(width: gridWidth, height: gridHeight)
+            } else {
+                Text(w >= 265 ? Self.day.string(from: date) : "\(month.month)월 \(month.day)일")
+                    .font(font(min(30, h * 0.4, w * 0.15), .bold)).foregroundStyle(color)
+            }
+            if events { schedule(color, height: agendaHeight, narrow: beside) }
+        }
+    }
+
+    private func schedule(_ color: Color, height: CGFloat, narrow: Bool) -> some View {
+        let data = snapshot["calendar"] as? [String: Any]
+        let events = data?["events"] as? [[String: Any]] ?? []
+        let caption = switch data?["state"] as? String {
+        case "denied": "캘린더 권한 필요"
+        case "unavailable": "일정 확인 불가"
+        case "ready": "예정된 일정 없음"
+        default: "일정 확인 중…"
+        }
+        let expanded = height >= 74
+        let count = min(3, max(1, Int((height - 24) / (narrow ? 60 : 32) / scale)))
+        let size = min(19, max(13, h * 0.08))
+        return VStack(alignment: .leading, spacing: expanded ? 10 : 0) {
+            if expanded { heading("다가오는 일정", color, size * 0.92) }
+            if data?["state"] as? String != "ready" || events.isEmpty {
+                Text(caption).font(font(size)).foregroundStyle(muted)
+            } else {
+                ForEach(0..<min(events.count, count), id: \.self) { i in
+                    let event = events[i]
+                    let start = event["start"] as? Date
+                    let time = event["allDay"] as? Bool == true ? "종일" : start.map(Self.eventTime.string) ?? "—"
+                    let layout = narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                        : AnyLayout(HStackLayout(spacing: 6))
+                    layout {
+                        Text((start.map(Self.eventDate.string) ?? "") + "  " + time)
+                            .font(font(size * 0.84)).foregroundStyle(color)
+                        Text(event["title"] as? String ?? "—").font(font(size))
+                    }
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private var agents: some View {

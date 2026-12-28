@@ -44,9 +44,15 @@ The four buttons above the canvas select the following layouts, from left to rig
 
 In a fixed layout, drop a widget from the left sidebar onto a tile to replace its contents. Drag one tile onto another to swap them. Switching to a smaller preset can remove tiles. Use **⌘Z** to restore them.
 
+### Preview music, weather and calendar
+
+Press **⌘O** and open [daily.json](daily.json) to preview Now Playing, daily weather, the calendar and weekly weather in a 2 × 2 grid with sample data. For live data, press **⌘S** to apply the layout, then turn on **실시간 데이터** below the canvas. See [Data sources](#data-sources) for permissions.
+
+![A track in progress, hourly weather, a month with today highlighted and a seven-day forecast](docs/screenshots/daily.png)
+
 ### Waiting agents
 
-Both examples enable the two checkboxes near the bottom of the right sidebar. The first pins the agents widget in its tile when Orca reports a waiting or blocked agent. The second temporarily enlarges that tile on the panel. The canvas keeps its original layout. The panel returns to that layout when the wait ends.
+Both `compact.json` and `five-widgets.json` enable the two checkboxes near the bottom of the right sidebar. The first pins the agents widget in its tile when Orca reports a waiting or blocked agent. The second temporarily enlarges that tile on the panel. The canvas keeps its original layout. The panel returns to that layout when the wait ends.
 
 Click the link below the checkboxes to preview two waiting agents without sending a frame.
 
@@ -95,7 +101,7 @@ A successful self-test exits silently and needs no display. For a nonstandard Ho
 
 ## Dashboard
 
-The CLI accepts three rows. [compact.json](compact.json) and [five-widgets.json](five-widgets.json) use the app's free layout and work only in the app.
+The CLI accepts three rows. The free layouts [compact.json](compact.json) and [five-widgets.json](five-widgets.json) and the grid [daily.json](daily.json) work only in the app. You can use any [widget name](#data-sources) in a CLI row.
 
 Start with [config.example.json](config.example.json) for your private `config.json`. An explicit `--config` file replaces the local configuration. Missing settings use built-in defaults. Restart the CLI dashboard after editing a file.
 
@@ -123,6 +129,7 @@ This example keeps the clock visible. Every 20 seconds the middle row switches b
 | `news.rotate` | 10 | 1–86400 seconds of visible time per page of up to 5 headlines |
 | `system.interval` | 2 | 1–60 seconds per sample |
 | `system.metrics` | `["cpu", "ram", "power"]` | Choose one or more of `cpu`, `gpu`, `ram`, `power` and `temp` in display order, without duplicates |
+| `calendar.showEvents` | `false` | Set to `true` to show event titles and times in the calendar widget |
 
 ## Data sources
 
@@ -130,11 +137,25 @@ The app starts collection when you enable live preview or USB output. The CLI st
 
 | Widget | Source and behavior |
 | --- | --- |
-| `clock-weather` | The clock uses Korea Standard Time. [Open-Meteo](https://open-meteo.com/) receives the configured coordinates every 10 minutes. Mimo maps weather codes to SF Symbols. Weather data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). |
+| `clock-weather` | Shows Korea Standard Time and current weather. |
+| `weather-daily` | Shows the current temperature, today's low and high, and six hourly forecasts with precipitation chances starting at the next full hour. |
+| `weather-weekly` | Shows daily conditions, lows, highs and precipitation chances for seven days starting today. |
+| `now-playing` | Mimo reads the track title, artist and playback position from the running Music app on your Mac every 2 seconds. It needs macOS Automation permission and never launches Music. A music note replaces missing artwork. Pausing keeps the track visible. Stopping clears it. |
+| `calendar` | Highlights today in a monthly calendar without requiring permission. If you enable events, Mimo checks every 15 seconds for up to 3 events in progress or starting in the next 7 days. |
 | `agents` | `orca` counts working, waiting and completed agents across local and paired environments. Blocked agents count as waiting. `rex` counts local sessions, windows and panes every 30 seconds. |
 | `system` | [macmon](https://github.com/vladkens/macmon) reports frequency-adjusted CPU and GPU usage, used RAM, system power and average CPU temperature (`TEMP`, °C). Graphs show up to 30 samples. Only the power scale adjusts to recent peaks. |
 | `codex` | `codexbar` checks 5-hour and weekly usage and reset times every 5 minutes. |
 | `news` | [Google News Korea](https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko) supplies headlines in Korean. The app fits the page to the tile. If a refresh fails, Mimo keeps the last successful feed in memory. |
+
+Open **데이터 설정 → 권한 관리** to check **음악 앱 자동화** (Music automation) and **캘린더 전체 접근** (Full Access to Calendars). Mimo shows **사용 안 함** (unused) if the draft lacks the corresponding widget. Calendar access also appears unused when **다가오는 일정 표시** is off.
+
+- For **허용 필요**, click **권한 요청** to request access now. Otherwise, Mimo asks when the widget first collects live data.
+- For **거부됨**, click **시스템 설정 열기**. Mimo checks access again when you return from System Settings.
+- Clicking **취소** does not revoke access granted in macOS.
+
+**Calendar events.** Enable **데이터 설정 → 권한 관리 → 다가오는 일정 표시**. Click **완료** and press **⌘S**. Mimo never edits events. Event titles can remain on the panel after you stop output.
+
+**Weather widgets.** Mimo sends the configured coordinates to [Open-Meteo](https://open-meteo.com/) about every 10 minutes. All active weather widgets share one request. Mimo uses Korea Standard Time and maps weather codes to SF Symbols. Weather data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 Install optional commands on your `PATH` for the widgets you use. For system graphs, run `brew install macmon`. Mimo was tested with macmon 0.13.0.
 

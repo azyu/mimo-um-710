@@ -1,4 +1,5 @@
 #import "dashboard.h"
+#import "personal.h"
 
 static NSDictionary *settings;
 static NSTimeInterval started;
@@ -11,10 +12,22 @@ static NSTimeInterval started;
     NSMutableSet<NSTask *> *tasks;
     NSMutableSet<dispatch_source_t> *timers;
     BOOL incompleteList;
+    NSDate *forecastDate;
+}
+
+static void expireForecast(NSMutableDictionary *values, NSDate *sampled, NSDate *now) {
+    // KST is UTC+9. Relative labels can roll over before the first response after sleep.
+    NSInteger sampledHour = (NSInteger)sampled.timeIntervalSince1970 / 3600 + 9;
+    NSInteger currentHour = (NSInteger)now.timeIntervalSince1970 / 3600 + 9;
+    if (currentHour != sampledHour) values[@"hourly"] = nil;
+    if (currentHour / 24 != sampledHour / 24) values[@"daily"] = nil;
 }
 
 - (NSDictionary *)snapshot {
-    @synchronized (self) { return [latest copy]; }
+    @synchronized (self) {
+        if (forecastDate) expireForecast(latest, forecastDate, NSDate.date);
+        return [latest copy];
+    }
 }
 
 - (void)stop {
@@ -32,7 +45,7 @@ static NSTimeInterval started;
         dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
                                                         dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
         [timers addObject:timer];
-        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, seconds * NSEC_PER_SEC),
+        dispatch_source_set_timer(timer, dispatch_walltime(NULL, seconds * NSEC_PER_SEC),
                                   DISPATCH_TIME_FOREVER, 0);
         dispatch_source_set_event_handler(timer, ^{
             @synchronized (self) {
@@ -185,17 +198,98 @@ static NSString *condition(int code, BOOL day) {
     }
 }
 
+static BOOL finiteNumber(id value) {
+    return [value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID()
+        && isfinite([value doubleValue]);
+}
+
+static NSString *weatherSymbol(NSNumber *code, NSNumber *day) {
+    if (!code || code.doubleValue != code.intValue || !day || (day.doubleValue != 0 && day.doubleValue != 1)) return nil;
+    return condition(code.intValue, day.boolValue);
+}
+
 static NSDictionary *weather(id current) {
     if (![current isKindOfClass:NSDictionary.class]) return nil;
     for (NSString *key in @[@"temperature_2m", @"relative_humidity_2m", @"weather_code", @"is_day", @"wind_speed_10m"])
-        if (![current[key] isKindOfClass:NSNumber.class]) return nil;
+        if (!finiteNumber(current[key])) return nil;
     NSNumber *humidity = current[@"relative_humidity_2m"], *wind = current[@"wind_speed_10m"];
     if (humidity.doubleValue < 0 || humidity.doubleValue > 100 || wind.doubleValue < 0) return nil;
-    NSString *symbol = condition([current[@"weather_code"] intValue], [current[@"is_day"] boolValue]);
+    NSString *symbol = weatherSymbol(current[@"weather_code"], current[@"is_day"]);
     if (!symbol) return nil;
     return @{@"symbol":symbol, @"temp":[NSString stringWithFormat:@"%.1f°C", [current[@"temperature_2m"] doubleValue]],
              @"humidity":[NSString stringWithFormat:@"%d%%", humidity.intValue],
              @"wind":[NSString stringWithFormat:@"%.1f m/s", wind.doubleValue]};
+}
+
+static NSDateFormatter *localTime(void);
+
+static NSNumber *forecastNumber(id values, NSUInteger index) {
+    if (![values isKindOfClass:NSArray.class] || index >= [values count]) return nil;
+    return finiteNumber(values[index]) ? values[index] : nil;
+}
+
+static NSString *degrees(NSNumber *value) {
+    return value && fabs(value.doubleValue) < 150 ? [NSString stringWithFormat:@"%ld°", lround(value.doubleValue)] : @"—";
+}
+
+static NSArray *forecast(id series, BOOL daily, NSDate *now) {
+    if (![series isKindOfClass:NSDictionary.class] || ![series[@"time"] isKindOfClass:NSArray.class]) return nil;
+    NSArray *times = series[@"time"];
+    NSDateFormatter *key = localTime(), *label = localTime();
+    key.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    key.dateFormat = daily ? @"yyyy-MM-dd" : @"yyyy-MM-dd'T'HH':00'";
+    label.dateFormat = daily ? @"E" : @"H시";
+    NSMutableArray *rows = [NSMutableArray array];
+    BOOL found = NO;
+    for (int i = 0; i < (daily ? 7 : 6); i++) {
+        NSDate *date = [now dateByAddingTimeInterval:daily ? i * 86400 : (i + 1) * 3600];
+        NSUInteger index = [times indexOfObject:[key stringFromDate:date]];
+        if (index != NSNotFound) found = YES;
+        NSNumber *rain = forecastNumber(series[daily ? @"precipitation_probability_max" : @"precipitation_probability"], index);
+        NSNumber *day = daily ? @1 : forecastNumber(series[@"is_day"], index);
+        NSMutableDictionary *row = [NSMutableDictionary dictionary];
+        row[@"label"] = daily && !i ? @"오늘" : [label stringFromDate:date];
+        row[@"symbol"] = weatherSymbol(forecastNumber(series[@"weather_code"], index), day);
+        row[@"rain"] = rain && rain.doubleValue >= 0 && rain.doubleValue <= 100
+            ? [NSString stringWithFormat:@"%.0f%%", rain.doubleValue] : @"—";
+        if (daily) {
+            row[@"low"] = degrees(forecastNumber(series[@"temperature_2m_min"], index));
+            row[@"high"] = degrees(forecastNumber(series[@"temperature_2m_max"], index));
+        } else row[@"temp"] = degrees(forecastNumber(series[@"temperature_2m"], index));
+        [rows addObject:row];
+    }
+    return found ? rows : nil;
+}
+
+static NSString *weatherURL(NSSet *enabled, NSDictionary *location) {
+    BOOL clock = [enabled containsObject:@"clock-weather"], daily = [enabled containsObject:@"weather-daily"];
+    BOOL weekly = [enabled containsObject:@"weather-weekly"];
+    if (!clock && !daily && !weekly) return nil;
+    NSMutableString *url = [NSMutableString stringWithFormat:
+        @"https://api.open-meteo.com/v1/forecast?latitude=%.6f&longitude=%.6f&timezone=Asia%%2FSeoul",
+        [location[@"latitude"] doubleValue], [location[@"longitude"] doubleValue]];
+    if (clock || daily)
+        [url appendString:@"&current=temperature_2m,weather_code,relative_humidity_2m,is_day,wind_speed_10m&wind_speed_unit=ms"];
+    if (daily) [url appendString:@"&hourly=temperature_2m,weather_code,is_day,precipitation_probability"];
+    if (daily || weekly)
+        [url appendFormat:@"&daily=temperature_2m_min,temperature_2m_max,weather_code,precipitation_probability_max&forecast_days=%d",
+                          weekly ? 7 : 2];
+    return url;
+}
+
+- (void)pollWeather:(NSString *)url {
+    id data = [self query:@[@"/usr/bin/curl", @"-q", @"-fsS", @"--max-time", @"10", url]];
+    if (![data isKindOfClass:NSDictionary.class]) data = nil;
+    NSDate *now = NSDate.date;
+    NSArray *hours = forecast(data[@"hourly"], NO, now), *days = forecast(data[@"daily"], YES, now);
+    @synchronized (self) {
+        forecastDate = now;
+        latest[@"weather"] = weather(data[@"current"]);
+        latest[@"hourly"] = hours;
+        latest[@"daily"] = days;
+    }
+    int nextHour = 3600 - (NSInteger)now.timeIntervalSince1970 % 3600;
+    [self after:MIN(600, nextHour) run:^{ [self pollWeather:url]; }];
 }
 
 - (NSArray *)rexList:(NSArray *)args key:(NSString *)key {
@@ -224,8 +318,7 @@ static NSDictionary *weather(id current) {
 enum { sampleCount = 30 };
 
 static BOOL metricNumber(id value, double maximum) {
-    return [value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID()
-        && isfinite([value doubleValue]) && [value doubleValue] >= 0 && [value doubleValue] <= maximum;
+    return finiteNumber(value) && [value doubleValue] >= 0 && [value doubleValue] <= maximum;
 }
 
 static NSDictionary<NSString *, NSNumber *> *metrics(id data) {
@@ -342,18 +435,13 @@ static NSArray *articles(NSData *data, NSUInteger limit) {
         [self after:0 run:^{ [self refreshHosts]; }];
         [self after:0 run:^{ [self poll:@"rex" every:30 fetch:^id{ return [self rexCounts]; }]; }];
     }
-    if ([enabled containsObject:@"clock-weather"]) {
-        NSDictionary *location = config[@"weather"];
-        NSString *url = [NSString stringWithFormat:@"https://api.open-meteo.com/v1/forecast?latitude=%.6f&longitude=%.6f"
-            "&current=temperature_2m,weather_code,relative_humidity_2m,is_day,wind_speed_10m&wind_speed_unit=ms&timezone=Asia%%2FSeoul",
-            [location[@"latitude"] doubleValue], [location[@"longitude"] doubleValue]];
-        [self after:0 run:^{
-            [self poll:@"weather" every:600 fetch:^id{
-                id data = [self query:@[@"/usr/bin/curl", @"-q", @"-fsS", @"--max-time", @"10", url]];
-                return [data isKindOfClass:NSDictionary.class] ? weather(data[@"current"]) : nil;
-            }];
-        }];
-    }
+    NSString *forecastURL = weatherURL(enabled, config[@"weather"]);
+    if (forecastURL) [self after:0 run:^{ [self pollWeather:forecastURL]; }];
+    PersonalSources *personal = [PersonalSources new];
+    if ([enabled containsObject:@"now-playing"])
+        [self after:0 run:^{ [self poll:@"now-playing" every:2 fetch:^id{ return [personal nowPlaying]; }]; }];
+    if ([enabled containsObject:@"calendar"] && [config[@"showEvents"] boolValue])
+        [self after:0 run:^{ [self poll:@"calendar" every:15 fetch:^id{ return [personal calendar]; }]; }];
     if ([enabled containsObject:@"news"]) {
         NSString *category = config[@"category"];
         NSString *topic = [category isEqual:@"top"] ? @"" : [@"/headlines/section/topic/" stringByAppendingString:category.uppercaseString];
@@ -473,6 +561,138 @@ static void drawClock(NSDictionary *snapshot, NSDate *now, NSInteger seconds, BO
         icon(@"wind", compact ? 366 : 623, compact ? 20 : 32, muted, center);
         label(w[@"wind"], compact ? 392 : 665, compact ? 49 : 82, compact ? 17 : 24, muted);
     } else label(@"—", compact ? 156 : 217, compact ? 49 : 83, compact ? 17 : 22, muted);
+}
+
+static void centered(NSString *text, int centerX, int centerY, int width, int size, unsigned rgb) {
+    NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+    style.alignment = NSTextAlignmentCenter;
+    style.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSFont *font = [NSFont monospacedDigitSystemFontOfSize:size weight:NSFontWeightSemibold];
+    CGFloat height = ceil(font.ascender - font.descender + font.leading);
+    [text drawInRect:NSMakeRect(centerX-width/2, 480-centerY-height/2, width, height)
+      withAttributes:@{NSParagraphStyleAttributeName:style, NSFontAttributeName:font, NSForegroundColorAttributeName:color(rgb)}];
+}
+
+static NSString *temperatureRange(NSDictionary *day) {
+    return day ? [NSString stringWithFormat:@"%@ / %@", day[@"low"], day[@"high"]] : @"—";
+}
+
+static void drawForecast(NSDictionary *snapshot, BOOL weekly, int top, int height) {
+    NSArray *entries = snapshot[weekly ? @"daily" : @"hourly"];
+    NSDictionary *today = [snapshot[@"daily"] firstObject], *current = snapshot[@"weather"];
+    int center = top + height/2;
+    int rows = height >= 114 ? 4 : height >= 66 ? 3 : 2;
+    int lineHeight = MIN(40, (height-6)/rows), first = center - (rows-1)*lineHeight/2;
+    int size = MIN(19, lineHeight*0.78);
+    if (!weekly) {
+        centered(rows == 2 ? @"현재" : settings[@"weather"][@"location"], 100, first, 160, size, sky);
+        if (current) icon(current[@"symbol"], 29, size+2, amber, first+lineHeight);
+        centered(current[@"temp"] ?: @"—", 108, first+lineHeight, 112, size+2, ink);
+        if (rows >= 3) centered(temperatureRange(today), 100, first+2*lineHeight, 162, size, muted);
+        if (rows == 4) centered([@"강수 " stringByAppendingString:today[@"rain"] ?: @"—"], 100, first+3*lineHeight, 162, size, sky);
+        bar(183, first-lineHeight/3, 2, rows*lineHeight-lineHeight/3, line);
+    }
+    if (!entries.count) {
+        centered(weekly ? @"주간 날씨  —" : @"시간별 날씨  —", weekly ? 400 : 488, center, 512, size, muted);
+        return;
+    }
+    int stride = weekly ? 108 : 98;
+    for (NSUInteger i = 0; i < entries.count; i++) {
+        NSDictionary *item = entries[i];
+        int x = (weekly ? 76 : 246) + (int)i*stride;
+        centered(item[@"label"], x-(rows == 4 ? 0 : 12), first, stride-24, size, weekly && !i ? mint : muted);
+        if (item[@"symbol"]) {
+            int iconSize = rows == 4 ? lineHeight-6 : size+2;
+            icon(item[@"symbol"], rows == 4 ? x-iconSize/2 : x+13, iconSize, amber, rows == 4 ? first+lineHeight : first);
+        }
+        int y = first + (rows == 4 ? 2 : 1)*lineHeight;
+        centered(weekly ? temperatureRange(item) : item[@"temp"], x, y, stride-2, weekly ? MIN(16, size) : size, ink);
+        if (rows >= 3) centered(item[@"rain"], x, y+lineHeight, stride-4, size, sky);
+    }
+}
+
+static void drawMusic(NSDictionary *song, NSDate *now, int top, int height) {
+    int center = top + height/2, size = MIN(136, height-14);
+    NSString *state = song[@"state"];
+    if (!song[@"title"]) {
+        NSString *message = [state isEqual:@"denied"] ? @"음악 앱 자동화 권한이 필요합니다" :
+            [state isEqual:@"unavailable"] ? @"곡 정보를 불러올 수 없습니다" :
+            song ? @"재생 중인 음악이 없습니다" : @"음악을 확인하는 중…";
+        icon(@"music.note", 175, MIN(34, size), rose, center);
+        centered(message, 425, center, 418, MIN(24, size), muted);
+        return;
+    }
+    NSImage *art = song[@"artwork"];
+    if (art) [art drawInRect:NSMakeRect(28, 480-center-size/2, size, size)];
+    else icon(@"music.note", 28+size/6, size*2/3, rose, center);
+    BOOL compact = height < 74;
+    int x = size+46, step = MIN(44, (height-6)/3), y = center-(compact ? 3 : step);
+    int titleWidth = (compact ? 608 : 772) - x - 30;
+    icon([state isEqual:@"paused"] ? @"pause.fill" : @"play.fill", x, MIN(21, size), rose, y);
+    NSString *title = song[@"title"], *artist = song[@"artist"];
+    if (compact && artist.length) title = [title stringByAppendingFormat:@"  ·  %@", artist];
+    centered(title, x+30+titleWidth/2, y, titleWidth, compact ? 20 : MIN(31, step*0.8), ink);
+    double duration = [song[@"duration"] doubleValue], position = musicPosition(song, now);
+    NSString *time = musicTime(position);
+    if (duration > 0) time = [time stringByAppendingFormat:@" / %@", musicTime(duration)];
+    int right = 772, baseline = top+height-6;
+    if (compact) centered(time, 693, y, 166, 17, muted);
+    else {
+        if ([song[@"album"] length])
+            artist = artist.length ? [artist stringByAppendingFormat:@"  ·  %@", song[@"album"]] : song[@"album"];
+        centered(artist, (x+772)/2, center, 772-x, MIN(22, step*0.74), muted);
+        baseline = center+step;
+        right = 590;
+        centered(time, duration > 0 ? 686 : (x+772)/2, baseline, 172, MIN(19, step*0.74), ink);
+    }
+    if (duration > 0) {
+        int thickness = compact ? 3 : 6;
+        bar(x, baseline-thickness/2, right-x, thickness, line);
+        bar(x, baseline-thickness/2, lround((right-x)*position/duration), thickness, rose);
+    }
+}
+
+static void drawCalendar(NSDictionary *calendar, NSDate *now, int top, int height) {
+    int center = top+height/2;
+    BOOL grid = height >= 126, show = [settings[@"showEvents"] boolValue];
+    if (grid) {
+        MIMOCalendarMonth month = calendarMonth(now);
+        int rows = 1 + (int)(month.leadingDays+month.days+6)/7;
+        int step = MIN(44, (height-8)/rows), first = center-(rows-1)*step/2;
+        NSArray *names = @[@"일",@"월",@"화",@"수",@"목",@"금",@"토"];
+        for (int i = 0; i < 7; i++)
+            centered(names[i], 50+50*i, first, 46, MIN(18, step*0.74), i == 0 ? rose : i == 6 ? sky : muted);
+        for (int day = 1; day <= month.days; day++) {
+            int index = (int)month.leadingDays+day-1, x = 50+50*(index%7), y = first+step*(1+index/7);
+            if (day == month.day) bar(x-17, y-step/2, 34, step, mint);
+            centered(@(day).stringValue, x, y, 40, MIN(24, step*0.75), day == month.day ? 0x090e16 : ink);
+        }
+        bar(399, top+12, 2, height-24, line);
+    }
+    NSDateFormatter *fmt = localTime();
+    fmt.dateFormat = @"yyyy년 M월 d일 EEEE";
+    NSArray *events = calendar[@"events"];
+    int count = grid ? MAX(1, MIN((int)events.count, 3)) : 1;
+    int step = MIN(48, (height-12)/(count+1)), y = center-(grid && show ? count*step/2 : 0);
+    centered([fmt stringFromDate:now], grid ? 592 : show ? 164 : 400, y, grid ? 364 : show ? 294 : 740,
+             grid && show ? MIN(25, step*0.72) : MIN(show ? 24 : 29, height*0.55), mint);
+    if (!show) return;
+    int x = grid ? 592 : 545, width = grid ? 364 : 446;
+    if (!events.count) {
+        NSString *state = calendar[@"state"];
+        NSString *message = [state isEqual:@"ready"] ? @"예정된 일정이 없습니다" :
+            [state isEqual:@"denied"] ? @"캘린더 접근 권한이 필요합니다" :
+            [state isEqual:@"unavailable"] ? @"일정을 불러올 수 없습니다" : @"일정을 확인하는 중…";
+        centered(message, x, grid ? y+step : y, width, 19, muted);
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        NSDictionary *item = events[i];
+        fmt.dateFormat = [item[@"allDay"] boolValue] ? @"M/d 종일" : @"M/d HH:mm";
+        if (grid) y += step;
+        centered([fmt stringFromDate:item[@"start"]], x-width/2+57, y, 114, 17, sky);
+        centered(item[@"title"], x+61, y, width-122, 19, ink);
+    }
 }
 
 static void drawAgents(NSDictionary *snapshot) {
@@ -645,14 +865,24 @@ void drawDashboard(void) {
     for (int i = 0; i < 3; i++) {
         NSString *widget = widgetAt(settings[@"slots"][i], elapsed, rotate);
         BOOL clock = [widget isEqual:@"clock-weather"], news = [widget isEqual:@"news"];
+        BOOL music = [widget isEqual:@"now-playing"], calendar = [widget isEqual:@"calendar"];
         newsVisible |= news;
-        if (!redraw && !clock) continue;
+        if (!redraw && !clock && !(music && [snapshot[widget][@"state"] isEqual:@"playing"])) continue;
         BOOL middle = news || [widget isEqual:@"agents"];
         BOOL compactClock = clock && heights[i] <= 100;
         int center = compactClock ? heights[i]/2 : clock ? 64 : middle ? 209 : 385;
         CGFloat scale = compactClock ? 1 : MIN(1, heights[i] / (clock ? 127.0 : news ? 182.0 : middle ? 140.0 : 176.0));
         [NSGraphicsContext saveGraphicsState];
         NSRectClip(NSMakeRect(0, 480-tops[i]-heights[i], 800, heights[i]));
+        if (music || calendar || [widget isEqual:@"weather-daily"] || [widget isEqual:@"weather-weekly"]) {
+            if (music) {
+                if (!redraw) bar(0, tops[i]+2, 800, heights[i]-2, 0x090e16);
+                drawMusic(snapshot[widget], now, tops[i], heights[i]);
+            } else if (calendar) drawCalendar(snapshot[widget], now, tops[i], heights[i]);
+            else drawForecast(snapshot, [widget isEqual:@"weather-weekly"], tops[i], heights[i]);
+            [NSGraphicsContext restoreGraphicsState];
+            continue;
+        }
         CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
         CGContextTranslateCTM(ctx, 0, 480-tops[i]-heights[i]/2 - scale*(480-center));
         CGContextScaleCTM(ctx, 1, scale);
@@ -669,6 +899,7 @@ void drawDashboard(void) {
 }
 
 void testDashboard(void) {
+    testPersonalSources();
     NSDictionary *empty = @{@"slots":@[]};
     startDashboard(empty);
     DashboardCollectors *previous = collectors;
@@ -721,6 +952,32 @@ void testDashboard(void) {
             if (name) assert([NSImage imageWithSystemSymbolName:name accessibilityDescription:nil]);
         }
     assert(!weather(@{}));
+    assert(!weatherURL([NSSet setWithObject:@"news"], @{}));
+    NSString *url = weatherURL([NSSet setWithObject:@"weather-daily"], @{});
+    assert([url containsString:@"&hourly="] && [url containsString:@"&daily="] && [url containsString:@"&current="]);
+    url = weatherURL([NSSet setWithObject:@"weather-weekly"], @{});
+    assert([url containsString:@"&forecast_days=7"] && ![url containsString:@"&hourly="]);
+    NSDate *night = [NSDate dateWithTimeIntervalSince1970:1704119400]; // Jan 1, 23:30 KST
+    NSArray *hours = forecast(@{@"time":@[@"2024-01-01T23:00",@"2024-01-02T00:00",@"2024-01-02T01:00"],
+        @"temperature_2m":@[@9,@(-2.3),@YES], @"weather_code":@[@3,@0], @"is_day":@[@0,@0],
+        @"precipitation_probability":@[@100,@0,@101]}, NO, night);
+    assert(hours.count == 6 && [hours[0][@"label"] isEqual:@"0시"] && [hours[0][@"temp"] isEqual:@"-2°"]);
+    assert([hours[0][@"symbol"] isEqual:@"moon.stars.fill"] && [hours[0][@"rain"] isEqual:@"0%"]);
+    assert([hours[1][@"temp"] isEqual:@"—"] && [hours[1][@"rain"] isEqual:@"—"] && !hours[1][@"symbol"]);
+    NSArray *days = forecast(@{@"time":@[@"2024-01-02"], @"temperature_2m_min":@[@(-5)], @"temperature_2m_max":@[@4],
+        @"weather_code":@[@71], @"precipitation_probability_max":@[@90]}, YES, night);
+    assert(days.count == 7 && [days[0][@"label"] isEqual:@"오늘"] && [days[0][@"high"] isEqual:@"—"]);
+    assert([days[1][@"label"] isEqual:@"화"] && [days[1][@"low"] isEqual:@"-5°"] && [days[1][@"high"] isEqual:@"4°"]);
+    assert([days[1][@"symbol"] isEqual:@"cloud.snow.fill"] && [days[1][@"rain"] isEqual:@"90%"]);
+    assert(!forecast(NSNull.null, NO, night) && !forecast(@{@"time":@[@42]}, YES, night));
+    NSMutableDictionary *cached = [@{@"hourly":hours, @"daily":days} mutableCopy];
+    expireForecast(cached, night, [night dateByAddingTimeInterval:1799]);
+    assert(cached[@"hourly"] && cached[@"daily"]);
+    expireForecast(cached, night, [night dateByAddingTimeInterval:1800]);
+    assert(!cached[@"hourly"] && !cached[@"daily"]);
+    [cached addEntriesFromDictionary:@{@"hourly":hours, @"daily":days}];
+    expireForecast(cached, [night dateByAddingTimeInterval:-1801], night);
+    assert(!cached[@"hourly"] && cached[@"daily"]);
     NSArray *agents = @[@{@"state":@"blocked"}, @{@"state":@"waiting"}, @{@"state":@"working"}];
     assert([orcaCounts(@{@"agents":agents}) isEqual:(@[@1,@2,@0])]);
     assert(orcaCounts(@{@"agents":agents, @"truncated":@NO}));

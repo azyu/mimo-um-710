@@ -1,0 +1,15 @@
+{
+  "calendar": { "showEvents": false },
+  "canvas": {
+    "version": 1,
+    "preset": "grid",
+    "prioritizeWaiting": true,
+    "focusOnWait": false,
+    "tiles": [
+      { "x": 0, "y": 0, "width": 400, "height": 240, "widgets": ["now-playing"], "accent": "auto", "textScale": 100, "locked": false },
+      { "x": 400, "y": 0, "width": 400, "height": 240, "widgets": ["weather-daily"], "accent": "auto", "textScale": 100, "locked": false },
+      { "x": 0, "y": 240, "width": 400, "height": 240, "widgets": ["calendar"], "accent": "auto", "textScale": 100, "locked": false },
+      { "x": 400, "y": 240, "width": 400, "height": 240, "widgets": ["weather-weekly"], "accent": "auto", "textScale": 100, "locked": false }
+    ]
+  }
+}

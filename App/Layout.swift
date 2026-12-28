@@ -2,6 +2,7 @@ import Foundation
 
 enum Widget: String, CaseIterable, Codable {
     case clock = "clock-weather", agents, system, news, codex
+    case nowPlaying = "now-playing", daily = "weather-daily", weekly = "weather-weekly", calendar
 
     var title: String {
         switch self {
@@ -10,6 +11,10 @@ enum Widget: String, CaseIterable, Codable {
         case .system: "시스템"
         case .news: "뉴스"
         case .codex: "Codex"
+        case .nowPlaying: "지금 재생 중"
+        case .daily: "일간 날씨"
+        case .weekly: "주간 날씨"
+        case .calendar: "캘린더"
         }
     }
 
@@ -20,6 +25,10 @@ enum Widget: String, CaseIterable, Codable {
         case .system: "waveform.path.ecg"
         case .news: "newspaper"
         case .codex: "terminal"
+        case .nowPlaying: "music.note"
+        case .daily: "sun.max"
+        case .weekly: "cloud.sun.rain"
+        case .calendar: "calendar"
         }
     }
 }
@@ -83,12 +92,14 @@ struct Settings: Decodable, Equatable {
     var rotate, limit, refresh, articleSeconds, interval: Int
     var category: String
     var metrics: [String]
+    var showEvents: Bool
     var location: String { weather.location }
     var json: [String: Any] {
         ["rotate": rotate,
          "weather": ["location": location, "latitude": weather.latitude, "longitude": weather.longitude],
          "news": ["category": category, "limit": limit, "refresh": refresh, "rotate": articleSeconds],
-         "system": ["interval": interval, "metrics": metrics]]
+         "system": ["interval": interval, "metrics": metrics],
+         "calendar": ["showEvents": showEvents]]
     }
 }
 
@@ -194,9 +205,12 @@ struct DashboardLayout: Equatable {
         return data
     }
 
+    var enabledWidgets: Set<Widget> { Set(tiles.flatMap(\.widgets)) }
+
     var collectors: [String: Any] {
-        let enabled = Set(tiles.flatMap(\.widgets)).map(\.rawValue).sorted()
+        let enabled = enabledWidgets.map(\.rawValue).sorted()
         return ["slots": [enabled], "weather": settings.json["weather"]!,
+                "showEvents": settings.showEvents && enabled.contains(Widget.calendar.rawValue),
                 "category": settings.category, "refresh": settings.refresh,
                 "limit": settings.limit, "interval": settings.interval]
     }

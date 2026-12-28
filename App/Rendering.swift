@@ -12,7 +12,7 @@ extension DashboardLayout {
     func outputLayout(snapshot: [String: Any]) -> Self {
         guard focusOnWait, hasWaitingAgents(snapshot) else { return self }
         var output = self
-        let order: [Widget] = [.agents, .clock, .system, .codex, .news]
+        let order: [Widget] = [.agents, .clock, .system, .codex, .news, .nowPlaying, .daily, .weekly, .calendar]
         let frames = Self.frames(.focus)
         output.tiles = []
         for widget in order {
@@ -131,8 +131,34 @@ struct DashboardScreen: View {
                     "ram": 18 + i * 0.25 + sin(i / 2) * 1.2, "ram_total": 48,
                     "power": Double(load) * 0.28 + 5 + cos(i) * 2, "temp": 45 + sin(i / 3) * 4 + Double(load) * 0.12]
         }
+        let now = Date()
+        let label = DateFormatter()
+        label.locale = Locale(identifier: "ko_KR")
+        label.timeZone = TimeZone(identifier: "Asia/Seoul")
+        let hours = [(8, 10, "cloud.sun.fill"), (9, 10, "sun.max.fill"), (10, 20, "cloud.sun.fill"),
+                     (11, 30, "cloud.fill"), (10, 70, "cloud.rain.fill"), (9, 40, "cloud.drizzle.fill")]
+        let hourly = hours.enumerated().map { index, hour in
+            ["label": "\(13 + index)시",
+             "temp": "\(hour.0)°", "rain": "\(hour.1)%", "symbol": hour.2]
+        }
+        label.dateFormat = "E"
+        let days = [(3, 11, 70, "cloud.rain.fill"), (2, 9, 20, "cloud.sun.fill"), (1, 8, 0, "sun.max.fill"),
+                    (-1, 6, 10, "sun.max.fill"), (0, 7, 30, "cloud.fill"), (2, 10, 50, "cloud.drizzle.fill"),
+                    (4, 12, 10, "cloud.sun.fill")]
+        let daily = days.enumerated().map { index, day in
+            ["label": index == 0 ? "오늘" : label.string(from: now.addingTimeInterval(Double(index) * 86400)),
+             "low": "\(day.0)°", "high": "\(day.1)°", "rain": "\(day.2)%", "symbol": day.3]
+        }
+        let events: [[String: Any]] = [
+            ["title": "점심 약속", "start": now.addingTimeInterval(3600), "allDay": false],
+            ["title": "전시 관람", "start": now.addingTimeInterval(10800), "allDay": false]
+        ]
         return [
             "weather": ["symbol": "cloud.sun.fill", "temp": "8.4°C", "humidity": "42%", "wind": "2.1 m/s"],
+            "hourly": hourly, "daily": daily,
+            "now-playing": ["state": "playing", "title": "Soft Horizon", "artist": "Mimo Trio",
+                            "album": "After the Rain", "position": 84, "duration": 222] as [String: Any],
+            "calendar": ["state": "ready", "events": events] as [String: Any],
             "orca": ["counts": [3, 0, 12], "partial": false] as [String: Any],
             "rex": [4, 8, 16], "metrics": metrics,
             "codex": [300: ["used": 31.0, "reset": Date().addingTimeInterval(7800)],

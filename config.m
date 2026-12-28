@@ -54,20 +54,26 @@ NSDictionary *loadConfig(NSString *path) {
 }
 
 NSDictionary *parseDashboardConfig(NSDictionary *input, NSError **error) {
-    NSString *problem = keyError(input, @[@"layout",@"heights",@"rotate",@"weather",@"news",@"system"], @"config");
+    NSString *problem = keyError(input, @[@"layout",@"heights",@"rotate",@"weather",@"news",@"system",@"calendar"], @"config");
     if (problem) return invalid(error, problem);
     NSDictionary *layout = input[@"layout"] ?: @{}, *weather = input[@"weather"] ?:
         @{@"location":@"서울시 강남구", @"latitude":@37.5172, @"longitude":@127.0473};
     NSDictionary *news = input[@"news"] ?: @{}, *system = input[@"system"] ?: @{};
+    NSDictionary *calendar = input[@"calendar"] ?: @{};
     problem = keyError(layout, @[@"top",@"middle",@"bottom"], @"layout") ?:
         keyError(weather, @[@"location",@"latitude",@"longitude"], @"weather") ?:
         keyError(news, @[@"category",@"limit",@"refresh",@"rotate"], @"news") ?:
-        keyError(system, @[@"interval",@"metrics"], @"system");
+        keyError(system, @[@"interval",@"metrics"], @"system") ?:
+        keyError(calendar, @[@"showEvents"], @"calendar");
     if (problem) return invalid(error, problem);
     if (![weather[@"location"] isKindOfClass:NSString.class] || ![weather[@"location"] length] ||
         !number(weather[@"latitude"], -90, 90) || !number(weather[@"longitude"], -180, 180))
         return invalid(error, @"weather requires location, latitude and longitude");
-    NSArray *widgets = @[@"clock-weather",@"agents",@"system",@"news",@"codex"];
+    NSNumber *showEvents = calendar[@"showEvents"] ?: @NO;
+    if (![showEvents isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)showEvents) != CFBooleanGetTypeID())
+        return invalid(error, @"calendar.showEvents must be a boolean");
+    NSArray *widgets = @[@"clock-weather",@"agents",@"system",@"news",@"codex",
+                         @"now-playing",@"weather-daily",@"weather-weekly",@"calendar"];
     NSString *category = news[@"category"] ?: @"top";
     if (![@[@"top",@"nation",@"world",@"business",@"technology",@"science",@"sports"] containsObject:category])
         return invalid(error, @"Invalid news.category");
@@ -101,5 +107,5 @@ NSDictionary *parseDashboardConfig(NSDictionary *input, NSError **error) {
     if (!integer(interval, 1, 60)) return invalid(error, @"system.interval must be an integer from 1 to 60");
     return @{@"heights":heights, @"slots":slots, @"rotate":rotate, @"weather":weather,
              @"category":category, @"limit":limit, @"refresh":refresh, @"articleSeconds":articleSeconds,
-             @"interval":interval, @"metrics":selected};
+             @"interval":interval, @"metrics":selected, @"showEvents":showEvents};
 }

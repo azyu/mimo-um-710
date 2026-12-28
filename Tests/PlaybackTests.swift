@@ -59,4 +59,9 @@ func checkPlayback() {
     precondition(single.tiles.map(\.frame) == [CGRect(x: 0, y: 0, width: 800, height: 480)])
     layout.tiles[0].widgets = [.news]
     precondition(layout.outputLayout(snapshot: waiting) == layout && !state(at: 3, waiting).priority)
+    for widget in [Widget.nowPlaying, .daily, .weekly, .calendar] {
+        layout.tiles[0].widgets = [.agents, widget]
+        precondition(state(at: 20, idle).widgets == [widget])
+        precondition(state(at: 21, waiting).widgets == [.agents, widget])
+    }
 }

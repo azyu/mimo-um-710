@@ -25,7 +25,7 @@ struct Editor: View {
         .onAppear { studio.editorVisible = true }
         .onDisappear { studio.editorVisible = false }
         .sheet(isPresented: $showSettings) {
-            SourceSettings(settings: studio.draft.settings) { settings in
+            SourceSettings(settings: studio.draft.settings, widgets: studio.draft.enabledWidgets) { settings in
                 studio.edit { $0.settings = settings }
             }
         }
@@ -153,15 +153,15 @@ private struct Sidebar: View {
     @GestureState private var drag: (widget: Widget, point: CGPoint)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             Text("위젯").font(.headline).padding(.horizontal, 8)
-            VStack(spacing: 4) {
+            VStack(spacing: 2) {
                 ForEach(Widget.allCases, id: \.self) { widget in
                     Button { studio.add(widget) } label: {
                         HStack(spacing: 10) {
                             Image(systemName: widget.symbol)
                                 .font(.system(size: 15, weight: .medium))
-                                .frame(width: 28, height: 28)
+                                .frame(width: 24, height: 24)
                                 .background(.tint.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
                                 .foregroundStyle(.tint)
                             Text(widget.title)
@@ -169,7 +169,7 @@ private struct Sidebar: View {
                             Image(systemName: studio.draft.preset == .custom ? "plus" : "arrow.right")
                                 .font(.caption).foregroundStyle(.secondary).opacity(hover == widget ? 1 : 0)
                         }
-                        .padding(6)
+                        .padding(.horizontal, 6).padding(.vertical, 3)
                         .background(Color.primary.opacity(hover == widget ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 8))
                         .contentShape(Rectangle())
                     }
@@ -214,7 +214,7 @@ private struct Sidebar: View {
                 Label("데이터 설정…", systemImage: "slider.horizontal.3")
             }.buttonStyle(.borderless).padding(.horizontal, 8)
         }
-        .padding(.vertical, 18).padding(.horizontal, 11)
+        .padding(.vertical, 12).padding(.horizontal, 11)
         .overlay(alignment: .topLeading) {
             if let drag {
                 Label(drag.widget.title, systemImage: drag.widget.symbol)

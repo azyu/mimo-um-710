@@ -200,14 +200,82 @@ struct NumberControl: View {
 
 struct SourceSettings: View {
     @State var settings: Settings
+    let widgets: Set<Widget>
     let update: (Settings) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var error: String?
+    @StateObject var permissions = PermissionManager()
+
+    private func refreshPermissions() {
+        permissions.refresh(widgets: widgets, showEvents: settings.showEvents)
+    }
+
+    private func musicAppChanged(_ notification: Notification) {
+        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        if app?.bundleIdentifier == "com.apple.Music" { refreshPermissions() }
+    }
+
+    private func permissionRow(_ permission: WidgetPermission) -> some View {
+        let music = permission == .music
+        let title = music ? "음악 앱 자동화" : "캘린더 전체 접근"
+        let path = music ? "자동화 → Mimo → 음악" : "캘린더 → Mimo"
+        let status = permissions.status(for: permission)
+        let showRequest = status == .needsRequest || permissions.requesting == permission
+        let showSettings = status == .denied || status == .allowed || status == .unavailable
+        let (text, symbol, color): (String, String, Color) = switch status {
+        case .unused:
+            (music ? "사용 안 함 · ‘지금 재생 중’ 위젯 없음" :
+                widgets.contains(.calendar) ? "사용 안 함 · 일정 표시 꺼짐" : "사용 안 함 · 캘린더 위젯 없음",
+             "minus.circle", .secondary)
+        case .checking: ("확인 중…", "clock", .secondary)
+        case .needsRequest: ("허용 필요", "questionmark.circle", .orange)
+        case .allowed: ("허용됨", "checkmark.circle.fill", .green)
+        case .denied: ("거부됨", "xmark.circle.fill", .red)
+        case .restricted: ("시스템에서 제한됨", "lock.fill", .secondary)
+        case .musicClosed: ("음악 앱을 실행하면 권한을 확인합니다.", "play.circle", .secondary)
+        case .unavailable: ("권한 확인 불가", "exclamationmark.triangle.fill", .orange)
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Image(systemName: music ? "music.note" : "calendar")
+                    .font(.title3).frame(width: 20).foregroundStyle(.secondary).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).fontWeight(.medium)
+                    HStack(spacing: 4) {
+                        Image(systemName: symbol).foregroundStyle(color).accessibilityHidden(true)
+                        Text(permissions.requesting == permission ? "요청 중…" : text).foregroundStyle(.secondary)
+                    }.font(.callout)
+                }.accessibilityElement(children: .combine)
+                Spacer(minLength: 0)
+                if showRequest {
+                    Button("권한 요청") { permissions.request(permission) }
+                        .accessibilityLabel("\(title) 권한 요청")
+                } else if showSettings {
+                    Button("시스템 설정 열기") {
+                        error = permissions.openSettings(permission) ? nil :
+                            "시스템 설정을 열 수 없습니다. 개인정보 보호 및 보안 → \(path)에서 직접 확인하세요."
+                    }.accessibilityLabel("\(title) 시스템 설정 열기")
+                }
+            }
+            if showSettings {
+                Text("개인정보 보호 및 보안 → \(path)").font(.caption).foregroundStyle(.secondary)
+            } else if music && showRequest {
+                Text("음악 앱에서 현재 곡 정보와 앨범 커버를 읽습니다.").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("데이터 설정").font(.title2.bold())
             Form {
+                Section("권한 관리") {
+                    permissionRow(.music)
+                    permissionRow(.calendar)
+                    Toggle("다가오는 일정 표시", isOn: $settings.showEvents)
+                    Text("캘린더 위젯에 일정 제목과 시간을 표시합니다. Mimo는 일정을 변경하지 않습니다.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }.disabled(permissions.requesting != nil)
                 Section("날씨") {
                     TextField("지역 이름", text: $settings.weather.location)
                     TextField("위도", value: $settings.weather.latitude, format: .number.precision(.fractionLength(0...6)))
@@ -260,5 +328,13 @@ struct SourceSettings: View {
                 }.keyboardShortcut(.defaultAction)
             }
         }.padding(20).frame(width: 450, height: 590)
+        .onChange(of: settings.showEvents, initial: true) { refreshPermissions() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshPermissions()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification),
+                   perform: musicAppChanged)
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification),
+                   perform: musicAppChanged)
     }
 }
