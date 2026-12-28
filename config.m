@@ -1,6 +1,10 @@
 #import "dashboard.h"
 #include <err.h>
 
+NSArray<NSString *> *systemMetricNames(void) {
+    return @[@"cpu",@"gpu",@"ram",@"power",@"temp"];
+}
+
 static BOOL number(id value, double low, double high) {
     return [value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID()
         && [value doubleValue] >= low && [value doubleValue] <= high;
@@ -64,7 +68,6 @@ NSDictionary *parseDashboardConfig(NSDictionary *input, NSError **error) {
         !number(weather[@"latitude"], -90, 90) || !number(weather[@"longitude"], -180, 180))
         return invalid(error, @"weather requires location, latitude and longitude");
     NSArray *widgets = @[@"clock-weather",@"agents",@"system",@"news",@"codex"];
-    NSArray *metrics = @[@"cpu",@"ram",@"power"];
     NSString *category = news[@"category"] ?: @"top";
     if (![@[@"top",@"nation",@"world",@"business",@"technology",@"science",@"sports"] containsObject:category])
         return invalid(error, @"Invalid news.category");
@@ -85,7 +88,8 @@ NSDictionary *parseDashboardConfig(NSDictionary *input, NSError **error) {
         if (!slot) return nil;
         [slots addObject:slot];
     }
-    NSArray *selected = choices(system[@"metrics"] ?: metrics, metrics, @"system.metrics", error);
+    NSArray *selected = choices(system[@"metrics"] ?: @[@"cpu",@"ram",@"power"],
+                                systemMetricNames(), @"system.metrics", error);
     if (!selected) return nil;
     NSNumber *rotate = input[@"rotate"] ?: @20, *limit = news[@"limit"] ?: @10;
     NSNumber *refresh = news[@"refresh"] ?: @300, *articleSeconds = news[@"rotate"] ?: @10;

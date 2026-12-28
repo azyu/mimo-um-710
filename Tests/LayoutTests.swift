@@ -4,6 +4,14 @@ func checkLayouts() throws {
     let classic = DashboardLayout.initial
     precondition(classic.tiles.map(\.height) == [80, 200, 200])
     precondition(classic.tiles.map(\.widgets) == [[.clock], [.agents], [.system]])
+    precondition(classic.settings.metrics == ["cpu", "ram", "power"])
+    let selected = #"{"system":{"metrics":["gpu","temp","cpu","power","ram"]}}"#
+    let monitored = try DashboardLayout(data: Data(selected.utf8))
+    precondition(monitored.settings.metrics == ["gpu", "temp", "cpu", "power", "ram"])
+    for legacy in [true, false] {
+        let copy = try DashboardLayout(data: monitored.data(forCLI: legacy))
+        precondition(copy == monitored)
+    }
     for name in ["config.example.json", "mixed.json", "news.json"] {
         let original = try DashboardLayout(data: Data(contentsOf: URL(fileURLWithPath: name)))
         precondition(original.preset == .classic)
@@ -41,6 +49,7 @@ func checkLayouts() throws {
     for invalid in [#"[]"#, #"{"rotate":false}"#, #"{"news":{"category":"bad"}}"#,
                     #"{"heights":[0,240,240]}"#, #"{"heights":[40,40,40]}"#,
                     #"{"layout":{"top":["news","news"]}}"#, #"{"system":{"metrics":[]}}"#,
+                    #"{"system":{"metrics":["gpu","gpu"]}}"#, #"{"system":{"metrics":["ane"]}}"#,
                     #"{"weather":{"latitude":200}}"#, #"{"canvas":false}"#, #"{"unknown":true}"#] {
         precondition((try? DashboardLayout(data: Data(invalid.utf8))) == nil)
     }

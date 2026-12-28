@@ -20,8 +20,10 @@
     "interval": 2,
     "metrics": [
       "cpu",
+      "gpu",
       "ram",
-      "power"
+      "power",
+      "temp"
     ]
   },
   "heights": [

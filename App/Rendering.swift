@@ -125,9 +125,11 @@ struct DashboardScreen: View {
     static let sample: [String: Any] = {
         let loads = [23, 16, 12, 28, 38, 23, 43, 81, 38, 27, 32, 40, 23, 16, 18,
                      22, 38, 32, 56, 48, 29, 37, 43, 36, 22, 13, 19, 22, 37, 28]
-        let metrics = loads.enumerated().map { index, load -> [Double] in
+        let metrics = loads.enumerated().map { index, load -> [String: Double] in
             let i = Double(index)
-            return [Double(load), 18 + i * 0.25 + sin(i / 2) * 1.2, Double(load) * 0.28 + 5 + cos(i) * 2, 48]
+            return ["cpu": Double(load), "gpu": Double(loads[(index + 12) % loads.count]) * 0.75,
+                    "ram": 18 + i * 0.25 + sin(i / 2) * 1.2, "ram_total": 48,
+                    "power": Double(load) * 0.28 + 5 + cos(i) * 2, "temp": 45 + sin(i / 3) * 4 + Double(load) * 0.12]
         }
         return [
             "weather": ["symbol": "cloud.sun.fill", "temp": "8.4°C", "humidity": "42%", "wind": "2.1 m/s"],

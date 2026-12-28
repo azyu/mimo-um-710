@@ -127,7 +127,7 @@ CLI는 3단 배치만 지원합니다. 자유 배치를 쓰는 [compact.json](co
 | `news.refresh` | 300 | 기사 요청 간격 60~86400초 |
 | `news.rotate` | 10 | 뉴스가 보이는 시간 기준으로 페이지당 1~86400초. 페이지당 기사 최대 5개 |
 | `system.interval` | 2 | 측정 간격 1~60초 |
-| `system.metrics` | `["cpu", "ram", "power"]` | 표시할 항목을 순서대로 1개 이상 지정. 중복 불가 |
+| `system.metrics` | `["cpu", "ram", "power"]` | `cpu`, `gpu`, `ram`, `power`, `temp` 중 1개 이상을 표시 순서대로 지정. 중복 불가 |
 
 ## 데이터 소스
 
@@ -137,11 +137,15 @@ CLI는 3단 배치만 지원합니다. 자유 배치를 쓰는 [compact.json](co
 | --- | --- |
 | `clock-weather` | 시계는 한국 표준시를 사용합니다. Mimo는 10분마다 [Open-Meteo](https://open-meteo.com/)에 좌표를 보냅니다. 날씨 코드는 SF Symbols로 표시합니다. 날씨 데이터에는 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)이 적용됩니다. |
 | `agents` | `orca`가 로컬 환경과 페어링된 원격 환경의 에이전트 수를 상태별로 집계합니다. 차단 상태는 대기 수에 포함합니다. `rex`는 30초마다 로컬 세션과 창, 분할 창 수를 집계합니다. |
-| `system` | [macmon](https://github.com/vladkens/macmon)이 CPU 사용률과 RAM 사용량, 시스템 전력을 제공합니다. 그래프는 최근 측정값 30개를 표시합니다. CPU와 RAM은 고정 눈금을 사용합니다. 전력 눈금은 최근 최댓값에 맞춰 바뀝니다. |
+| `system` | [macmon](https://github.com/vladkens/macmon)이 CPU·GPU 사용률, RAM 사용량, 시스템 전력, CPU 평균 온도(`TEMP`, °C)를 제공합니다. CPU·GPU 사용률에는 동작 클럭을 반영합니다. 그래프는 최근 측정값을 최대 30개까지 표시합니다. 전력 눈금만 최근 최댓값에 맞춰 바뀝니다. |
 | `codex` | `codexbar`가 5분마다 5시간·주간 사용량과 초기화 시각을 확인합니다. |
 | `news` | [Google 뉴스 한국판](https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko)에서 기사 제목을 가져옵니다. 앱은 영역 크기에 맞춰 기사 수를 조절합니다. 새로고침에 실패하면 마지막으로 받은 기사 목록을 메모리에 유지합니다. |
 
-사용할 위젯에 필요한 명령을 `PATH`에서 실행할 수 있도록 설치하세요. 시스템 그래프를 사용하려면 `brew install macmon`을 실행하세요. macmon 0.12.3에서 동작을 확인했습니다.
+사용할 위젯에 필요한 명령을 `PATH`에서 실행할 수 있도록 설치하세요. 시스템 그래프를 사용하려면 `brew install macmon`을 실행하세요. macmon 0.13.0에서 동작을 확인했습니다.
+
+**시스템 그래프**를 추가하려면 왼쪽 아래 **데이터 설정 → 시스템**을 여세요. **GPU**와 **TEMP**를 선택하세요. **완료**를 누른 뒤 **⌘S**로 적용하세요. 아래 그림과 같은 순서로 표시하려면 [config.example.json](config.example.json)의 `system.metrics` 배열을 사용하세요.
+
+![CPU·GPU 사용률, RAM 사용량, 시스템 전력, CPU 평균 온도를 표시한 예시 그래프](docs/screenshots/system.png)
 
 **Orca 조회 주기**는 호스트별로 다릅니다. 작업 중이거나 대기 중인 에이전트가 있으면 응답 후 15초 뒤에 다시 조회합니다. 유휴 상태에서는 60초 뒤에 다시 조회합니다. 따라서 유휴 호스트의 새 작업이 나타나기까지 최대 1분이 걸릴 수 있습니다. 조회에 실패하면 15초, 30초, 60초, 120초 간격으로 재시도합니다. **일부 집계**는 합계에서 일부 호스트가 빠졌다는 뜻입니다. 페어링한 환경 목록은 5분마다 갱신합니다.
 

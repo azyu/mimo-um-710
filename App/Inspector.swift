@@ -215,6 +215,19 @@ struct SourceSettings: View {
                     Text("실시간 날씨를 켜면 10분마다 좌표를 Open-Meteo에 보냅니다.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                Section("시스템") {
+                    HStack {
+                        ForEach(systemMetricNames(), id: \.self) { metric in
+                            Toggle(metric.uppercased(), isOn: Binding(get: { settings.metrics.contains(metric) }, set: { enabled in
+                                if enabled { settings.metrics.append(metric) }
+                                else { settings.metrics.removeAll { $0 == metric } }
+                            })).disabled(settings.metrics == [metric])
+                        }
+                    }.toggleStyle(.checkbox)
+                    Text("GPU는 클럭을 반영한 사용률입니다. TEMP는 CPU 평균 온도입니다.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    NumberControl(title: "측정 간격", value: $settings.interval, range: 1...60, unit: "초")
+                }
                 Section("Google 뉴스") {
                     Picker("분야", selection: $settings.category) {
                         ForEach(["top", "nation", "world", "business", "technology", "science", "sports"], id: \.self) {
@@ -224,17 +237,6 @@ struct SourceSettings: View {
                     NumberControl(title: "기사 수", value: $settings.limit, range: 1...100, unit: "개")
                     NumberControl(title: "새로고침", value: $settings.refresh, range: 60...86400, unit: "초")
                     NumberControl(title: "페이지 전환", value: $settings.articleSeconds, range: 1...86400, unit: "초")
-                }
-                Section("시스템") {
-                    HStack {
-                        ForEach(["cpu", "ram", "power"], id: \.self) { metric in
-                            Toggle(metric.uppercased(), isOn: Binding(get: { settings.metrics.contains(metric) }, set: { enabled in
-                                if enabled { settings.metrics.append(metric) }
-                                else { settings.metrics.removeAll { $0 == metric } }
-                            })).disabled(settings.metrics == [metric])
-                        }
-                    }
-                    NumberControl(title: "측정 간격", value: $settings.interval, range: 1...60, unit: "초")
                 }
             }.formStyle(.grouped)
             if let error { Text(error).foregroundStyle(.red).font(.callout) }

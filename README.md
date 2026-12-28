@@ -122,7 +122,7 @@ This example keeps the clock visible. Every 20 seconds the middle row switches b
 | `news.refresh` | 300 | 60–86400 seconds between requests |
 | `news.rotate` | 10 | 1–86400 seconds of visible time per page of up to 5 headlines |
 | `system.interval` | 2 | 1–60 seconds per sample |
-| `system.metrics` | `["cpu", "ram", "power"]` | One or more of these metrics in display order, without duplicates |
+| `system.metrics` | `["cpu", "ram", "power"]` | Choose one or more of `cpu`, `gpu`, `ram`, `power` and `temp` in display order, without duplicates |
 
 ## Data sources
 
@@ -132,11 +132,15 @@ The app starts collection when you enable live preview or USB output. The CLI st
 | --- | --- |
 | `clock-weather` | The clock uses Korea Standard Time. [Open-Meteo](https://open-meteo.com/) receives the configured coordinates every 10 minutes. Mimo maps weather codes to SF Symbols. Weather data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). |
 | `agents` | `orca` counts working, waiting and completed agents across local and paired environments. Blocked agents count as waiting. `rex` counts local sessions, windows and panes every 30 seconds. |
-| `system` | [macmon](https://github.com/vladkens/macmon) supplies CPU usage, used RAM and system power. Graphs show the last 30 samples. CPU and RAM use fixed scales. The power scale follows recent peaks. |
+| `system` | [macmon](https://github.com/vladkens/macmon) reports frequency-adjusted CPU and GPU usage, used RAM, system power and average CPU temperature (`TEMP`, °C). Graphs show up to 30 samples. Only the power scale adjusts to recent peaks. |
 | `codex` | `codexbar` checks 5-hour and weekly usage and reset times every 5 minutes. |
 | `news` | [Google News Korea](https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko) supplies headlines in Korean. The app fits the page to the tile. If a refresh fails, Mimo keeps the last successful feed in memory. |
 
-Install optional commands on your `PATH` for the widgets you use. For system graphs, run `brew install macmon`. Mimo was tested with macmon 0.12.3.
+Install optional commands on your `PATH` for the widgets you use. For system graphs, run `brew install macmon`. Mimo was tested with macmon 0.13.0.
+
+**System graphs.** Click the sliders button at the bottom left. Select **GPU** and **TEMP**, then press **Return** and **⌘S**. To display all five graphs in the order shown below, use the `system.metrics` list from [config.example.json](config.example.json).
+
+![Sample graphs for CPU and GPU usage, RAM, system power and average CPU temperature](docs/screenshots/system.png)
 
 **Orca polling.** Mimo polls each host independently, waiting 15 seconds after an active response or 60 seconds after an idle one. New work on an idle host may take a minute to appear. Failed requests retry after 15, 30, 60 and then 120 seconds. A partial count means some hosts are missing. Mimo refreshes the paired environment list every 5 minutes.
 

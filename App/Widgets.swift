@@ -6,6 +6,7 @@ private let seafoam = Color(red: 0.33, green: 0.90, blue: 0.69)
 private let sky = Color(red: 0.38, green: 0.79, blue: 1)
 private let lavender = Color(red: 0.76, green: 0.63, blue: 1)
 private let amber = Color(red: 1, green: 0.74, blue: 0.33)
+private let coral = Color(red: 1, green: 0.51, blue: 0.62)
 
 extension Accent {
     var color: Color? {
@@ -15,7 +16,7 @@ extension Accent {
         case .blue: sky
         case .violet: lavender
         case .orange: amber
-        case .rose: Color(red: 1, green: 0.51, blue: 0.62)
+        case .rose: coral
         case .white: ink
         }
     }
@@ -176,26 +177,29 @@ struct WidgetView: View {
     }
 
     private var system: some View {
-        let history = snapshot["metrics"] as? [[Double]] ?? []
+        let history = snapshot["metrics"] as? [[String: NSNumber]] ?? []
         let names = w < 175 && h < 120 ? Array(settings.metrics.prefix(1)) : settings.metrics
         let n = CGFloat(max(names.count, 1))
-        let rows = w / n < 150 && h / n >= 40
+        let rows = w / n < 150 && h / n >= (w >= 240 ? 31 : 40)
         let layout = rows ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 14))
         return layout {
             ForEach(names, id: \.self) { name in
-                let i = name == "cpu" ? 0 : name == "ram" ? 1 : 2
-                let samples = history.compactMap { $0.indices.contains(i) ? $0[i] : nil }
-                let total = history.last?.last ?? 1
-                let limit = i == 0 ? 100 : i == 1 ? total : max(25, ceil((samples.max() ?? 0) / 5) * 5)
-                metric(i, samples, limit, rows ? w : (w + 14) / n - 14, rows ? (h + 8) / n - 8 : h, rows)
+                metric(name, history, rows ? w : (w + 14) / n - 14, rows ? (h + 8) / n - 8 : h, rows)
             }
         }
     }
 
-    private func metric(_ i: Int, _ samples: [Double], _ limit: Double, _ width: CGFloat, _ height: CGFloat, _ row: Bool) -> some View {
-        let color = tint ?? [seafoam, sky, amber][i]
-        let title = ["CPU", "RAM", width > 200 && !row ? "SYSTEM POWER" : "POWER"][i]
-        let format = ["%.0f%%", "%.1f GiB", "%.1f W"][i]
+    private func metric(_ name: String, _ history: [[String: NSNumber]], _ width: CGFloat, _ height: CGFloat, _ row: Bool) -> some View {
+        let samples = metricSamples(history, name).map(\.doubleValue)
+        let (accent, format, limit): (Color, String, Double) = switch name {
+        case "gpu": (lavender, "%.0f%%", 100)
+        case "ram": (sky, "%.1f GiB", history.last?["ram_total"]?.doubleValue ?? 1)
+        case "power": (amber, "%.1f W", max(25, ceil((samples.max() ?? 0) / 5) * 5))
+        case "temp": (coral, "%.1f°C", 120)
+        default: (seafoam, "%.0f%%", 100)
+        }
+        let color = tint ?? accent
+        let title = name == "power" && width > 200 && !row ? "SYSTEM POWER" : name.uppercased()
         let value = samples.last.map { String(format: format, $0) } ?? "—"
         let horizontal = row && width >= 180
         let labelWidth = horizontal ? min(148, width * 0.5) : width
@@ -203,22 +207,30 @@ struct WidgetView: View {
         let layout = horizontal ? AnyLayout(HStackLayout(spacing: 10))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: min(6, height * 0.04)))
         return layout {
-            VStack(alignment: .leading, spacing: 1) {
-                if width > 100 {
-                    heading(title, color, min(20, max(11, height * 0.25), width * 0.12))
-                } else {
-                    Text(title).foregroundStyle(color).font(font(11))
-                }
-                Text(value).font(font(size, .bold))
-            }.frame(width: labelWidth, alignment: .leading).layoutPriority(1)
+            if horizontal && width >= 240 && height < 40 {
+                HStack(spacing: 6) {
+                    heading(title, color, 13)
+                    Spacer(minLength: 0)
+                    Text(value).font(font(min(21, height * 0.72), .bold))
+                }.frame(width: min(178, width * 0.64))
+            } else {
+                VStack(alignment: .leading, spacing: 1) {
+                    if width > 100 {
+                        heading(title, color, min(20, max(11, height * 0.25), width * 0.12))
+                    } else {
+                        Text(title).foregroundStyle(color).font(font(11))
+                    }
+                    Text(value).font(font(size, .bold))
+                }.frame(width: labelWidth, alignment: .leading).layoutPriority(1)
+            }
             if (horizontal || height >= 90) && !samples.isEmpty {
                 sparkline(samples, max(limit, 1), color).frame(maxHeight: 100)
-                if !row && height >= 135 && width > 155 {
+                if !row && height >= 135 && width > 125 {
                     HStack {
                         Text("↓ " + String(format: format, samples.min() ?? 0)).foregroundStyle(muted)
                         Spacer(minLength: 6)
                         Text("↑ " + String(format: format, samples.max() ?? 0)).foregroundStyle(color)
-                    }.font(font(15))
+                    }.font(font(min(15, width * 0.09)))
                 }
             }
         }.frame(width: width, height: height, alignment: .leading)

@@ -36,6 +36,7 @@ struct MimoTests {
         precondition(clock.state(for: layout, snapshot: waiting, seconds: 40).widgets[1] == .news)
 
         let date = Date(timeIntervalSince1970: 1798428600)
+        try checkSystem(fiveWidgets, date: date)
         let device = CommandLine.arguments.contains("--panel") ? MIMOPanel() : nil
         defer { device?.close() }
         layout = .initial
@@ -83,6 +84,32 @@ struct MimoTests {
             print("Reopened and transferred the classic layout")
         }
         print("Mimo tests passed")
+    }
+
+    @MainActor static func checkSystem(_ custom: DashboardLayout, date: Date) throws {
+        let snapshot = DashboardScreen.sample
+        let history = snapshot["metrics"] as! [[String: NSNumber]]
+        var clock = Playback()
+        for var layout in [DashboardLayout.initial, custom] {
+            layout.settings.metrics = systemMetricNames()
+            let state = clock.state(for: layout, snapshot: snapshot, seconds: 0)
+            let image = DashboardScreen(layout: layout, state: state, snapshot: snapshot, date: date).render()!
+            let pixels = DashboardScreen.rgba(image)!
+            for name in ["gpu", "temp"] {
+                var partial = history
+                partial[partial.count - 1][name] = nil
+                var missing = snapshot
+                missing["metrics"] = partial
+                let changed = DashboardScreen(layout: layout, state: state, snapshot: missing, date: date).render()!
+                precondition(DashboardScreen.rgba(changed) != pixels, "Missing \(name) left a stale value on screen")
+            }
+            if CommandLine.arguments.contains("--screenshots") {
+                try savePNG(image, name: "system-\(layout.preset.rawValue)")
+                if layout.focusOnWait {
+                    try savePNG(DashboardScreen.waitingPreview(for: layout).render()!, name: "system-waiting")
+                }
+            }
+        }
     }
 
     @MainActor static func checkOutput() throws {

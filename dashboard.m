@@ -223,18 +223,29 @@ static NSDictionary *weather(id current) {
 
 enum { sampleCount = 30 };
 
-static NSArray *metrics(id data) {
-    if (![data isKindOfClass:NSDictionary.class]) return nil;
-    NSDictionary *memory = data[@"memory"];
-    if (![memory isKindOfClass:NSDictionary.class]) return nil;
-    NSNumber *cpu = data[@"cpu_usage_pct"], *power = data[@"sys_power"];
-    NSNumber *used = memory[@"ram_usage"], *total = memory[@"ram_total"];
-    if (![cpu isKindOfClass:NSNumber.class] || ![power isKindOfClass:NSNumber.class] ||
-        ![used isKindOfClass:NSNumber.class] || ![total isKindOfClass:NSNumber.class] ||
-        cpu.doubleValue < 0 || cpu.doubleValue > 1 || power.doubleValue < 0 ||
-        total.doubleValue <= 0 || used.doubleValue < 0 || used.doubleValue > total.doubleValue) return nil;
-    return @[@(100 * cpu.doubleValue), @(used.doubleValue / 1073741824), power,
-             @(total.doubleValue / 1073741824)];
+static BOOL metricNumber(id value, double maximum) {
+    return [value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID()
+        && isfinite([value doubleValue]) && [value doubleValue] >= 0 && [value doubleValue] <= maximum;
+}
+
+static NSDictionary<NSString *, NSNumber *> *metrics(id data) {
+    if (![data isKindOfClass:NSDictionary.class]) return @{};
+    NSMutableDictionary *sample = [NSMutableDictionary dictionary];
+    id cpu = data[@"cpu_usage_pct"], gpu = data[@"gpu_scaled_ratio"], power = data[@"sys_power"];
+    if (metricNumber(cpu, 1)) sample[@"cpu"] = @(100 * [cpu doubleValue]);
+    if (metricNumber(gpu, 1)) sample[@"gpu"] = @(100 * [gpu doubleValue]);
+    if (metricNumber(power, INFINITY)) sample[@"power"] = power;
+    NSDictionary *memory = data[@"memory"], *temperature = data[@"temp"];
+    if ([memory isKindOfClass:NSDictionary.class]) {
+        id used = memory[@"ram_usage"], total = memory[@"ram_total"];
+        if (metricNumber(total, INFINITY) && [total doubleValue] > 0) {
+            sample[@"ram_total"] = @([total doubleValue] / 1073741824);
+            if (metricNumber(used, [total doubleValue])) sample[@"ram"] = @([used doubleValue] / 1073741824);
+        }
+    }
+    if ([temperature isKindOfClass:NSDictionary.class] && metricNumber(temperature[@"cpu_temp_avg"], INFINITY))
+        sample[@"temp"] = temperature[@"cpu_temp_avg"];
+    return [sample copy];
 }
 
 - (void)streamMetrics:(int)interval {
@@ -256,13 +267,9 @@ static NSArray *metrics(id data) {
     while ((length = getline(&line, &capacity, pipe)) > 0) {
         @autoreleasepool {
             NSData *json = [NSData dataWithBytes:line length:length];
-            NSArray *sample = metrics([NSJSONSerialization JSONObjectWithData:json options:0 error:NULL]);
-            if (sample) {
-                if (history.count == sampleCount) [history removeObjectAtIndex:0];
-                [history addObject:sample];
-            } else {
-                [history removeAllObjects];
-            }
+            NSDictionary *sample = metrics([NSJSONSerialization JSONObjectWithData:json options:0 error:NULL]);
+            if (history.count == sampleCount) [history removeObjectAtIndex:0];
+            [history addObject:sample];
             @synchronized (self) { latest[@"metrics"] = [history copy]; }
         }
     }
@@ -419,7 +426,7 @@ static void label(NSString *s, int x, int y, int size, unsigned rgb) {
 }
 
 enum { ink=0xf1f5fc, muted=0x9baec5, line=0x253244, mint=0x55e4b0,
-       violet=0xc2a0ff, sky=0x60caff, amber=0xffbd54 };
+       violet=0xc2a0ff, sky=0x60caff, amber=0xffbd54, rose=0xff8eac };
 
 static void icon(NSString *name, int x, int size, unsigned rgb, int centerY) {
     NSImage *image = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
@@ -486,10 +493,18 @@ static void drawAgents(NSDictionary *snapshot) {
     }
 }
 
-static NSPoint sampleRange(NSArray *history, NSUInteger index) {
-    double low = [history.firstObject[index] doubleValue], high = low;
-    for (NSArray *sample in history) {
-        double value = [sample[index] doubleValue];
+NSArray<NSNumber *> *metricSamples(NSArray<NSDictionary<NSString *, NSNumber *> *> *history, NSString *name) {
+    NSUInteger first = history.count;
+    while (first && metricNumber(history[first-1][name], INFINITY)) first--;
+    NSMutableArray *samples = [NSMutableArray arrayWithCapacity:history.count-first];
+    for (NSUInteger i = first; i < history.count; i++) [samples addObject:history[i][name]];
+    return [samples copy];
+}
+
+static NSPoint sampleRange(NSArray<NSNumber *> *samples) {
+    double low = samples.firstObject.doubleValue, high = low;
+    for (NSNumber *sample in samples) {
+        double value = sample.doubleValue;
         low = MIN(low, value);
         high = MAX(high, value);
     }
@@ -498,33 +513,36 @@ static NSPoint sampleRange(NSArray *history, NSUInteger index) {
 
 static void drawSystem(NSDictionary *snapshot) {
     NSArray *history = snapshot[@"metrics"];
-    NSArray *current = history.lastObject;
-    unsigned colors[] = {mint, sky, amber};
+    NSDictionary *current = history.lastObject;
+    unsigned colors[] = {mint, violet, sky, amber, rose};
     NSArray *names = settings[@"metrics"];
     int stride = 768 / (int)names.count;
     for (NSUInteger column = 0; column < names.count; column++) {
-        NSUInteger i = [@[@"cpu",@"ram",@"power"] indexOfObject:names[column]];
+        NSString *name = names[column];
+        NSUInteger i = [systemMetricNames() indexOfObject:name];
+        NSArray<NSNumber *> *samples = metricSamples(history ?: @[], name);
         int x = 28 + stride*column;
         if (column) bar(x-13, 304, 2, 163, line);
         bar(x, 305, 5, 20, colors[i]);
-        label(@[@"CPU", @"RAM", @"SYSTEM POWER"][i], x+14, 301, 20, colors[i]);
-        if (!current) {
+        NSString *title = [name isEqual:@"power"] && names.count <= 3 ? @"SYSTEM POWER" : name.uppercaseString;
+        label(title, x+14, 301, 20, colors[i]);
+        if (!samples.count) {
             label(@"—", x, 330, 39, ink);
             continue;
         }
-        NSString *format = @[@"%.0f%%", @"%.1f GiB", @"%.1f W"][i];
-        label([NSString stringWithFormat:format, [current[i] doubleValue]], x, 328, 38, ink);
-        double ceiling = i == 1 ? [current[3] doubleValue] : 100;
-        NSPoint range = sampleRange(history, i);
-        if (i == 2) ceiling = MAX(25, ceil(range.y / 5) * 5);
+        NSString *format = @[@"%.0f%%", @"%.0f%%", @"%.1f GiB", @"%.1f W", @"%.1f°C"][i];
+        label([NSString stringWithFormat:format, samples.lastObject.doubleValue], x, 328, names.count >= 4 ? 24 : 38, ink);
+        double ceiling = i == 2 ? [current[@"ram_total"] doubleValue] : i == 4 ? 120 : 100;
+        NSPoint range = sampleRange(samples);
+        if (i == 3) ceiling = MAX(25, ceil(range.y / 5) * 5);
         int baseline = 40;
         bar(x, 480-baseline, stride-24, 1, line);
         NSBezierPath *trace = [NSBezierPath bezierPath];
         CGFloat step = (stride-24.0)/(sampleCount-1);
-        CGFloat left = x + (sampleCount-history.count)*step;
+        CGFloat left = x + (sampleCount-samples.count)*step;
         NSPoint point = NSZeroPoint;
-        for (NSArray *sample in history) {
-            point = NSMakePoint(left + trace.elementCount*step, baseline + 55*[sample[i] doubleValue]/ceiling);
+        for (NSNumber *sample in samples) {
+            point = NSMakePoint(left + trace.elementCount*step, baseline + 55*MIN(sample.doubleValue/ceiling, 1));
             if (trace.empty) [trace moveToPoint:point];
             else [trace lineToPoint:point];
         }
@@ -538,8 +556,10 @@ static void drawSystem(NSDictionary *snapshot) {
         [trace closePath];
         [[color(colors[i]) colorWithAlphaComponent:0.15] setFill];
         [trace fill];
-        label([@"↓  " stringByAppendingFormat:format, range.x], x, 448, 16, muted);
-        label([@"↑  " stringByAppendingFormat:format, range.y], x + stride/2, 448, 16, colors[i]);
+        BOOL compact = names.count >= 4;
+        label([@"↓  " stringByAppendingFormat:format, range.x], x, compact ? 443 : 448, compact ? 12 : 16, muted);
+        label([@"↑  " stringByAppendingFormat:format, range.y], compact ? x : x + stride/2,
+              compact ? 460 : 448, compact ? 12 : 16, colors[i]);
     }
 }
 
@@ -676,7 +696,7 @@ void testDashboard(void) {
     NSDictionary *window = @{@"usedPercent":@9, @"windowMinutes":@300};
     NSDictionary *usage = limits(@[@{@"provider":@"codex", @"usage":@{@"secondary":window}}]);
     assert([usage[@300][@"used"] isEqual:@9] && !usage[@10080]);
-    NSPoint range = sampleRange(@[@[@1,@23.5], @[@2,@20.5], @[@3,@22]], 1);
+    NSPoint range = sampleRange(@[@23.5,@20.5,@22]);
     assert(range.x == 20.5 && range.y == 23.5);
     assert(nextDelay(@[@0,@0,@10], 0) == 60);
     assert(nextDelay(@[@0,@0,@0], 0) == 60);
@@ -708,8 +728,35 @@ void testDashboard(void) {
     assert(!orcaCounts(@{@"agents":agents, @"truncated":@YES}));
     assert(!orcaCounts(nil));
     NSDictionary *memory = @{@"ram_usage":@2147483648, @"ram_total":@8589934592};
-    NSArray *sample = metrics(@{@"cpu_usage_pct":@0.25, @"memory":memory, @"sys_power":@18.5});
-    assert([sample isEqual:(@[@25,@2,@18.5,@8])]);
-    assert(!metrics(@{@"memory":memory}));
-    assert(!metrics(@{@"cpu_usage_pct":@2, @"memory":memory, @"sys_power":@18}));
+    NSDictionary *sample = metrics(@{@"cpu_usage_pct":@0.25, @"memory":memory, @"sys_power":@18.5,
+                                      @"gpu_scaled_ratio":@0.5, @"temp":@{@"cpu_temp_avg":@62.5}});
+    assert([sample isEqual:(@{@"cpu":@25,@"ram":@2,@"ram_total":@8,@"power":@18.5,@"gpu":@50,@"temp":@62.5})]);
+    assert([metrics(@{@"gpu_scaled_ratio":@0})[@"gpu"] isEqual:@0]);
+    assert(!metrics(@{@"cpu_usage_pct":@2})[@"cpu"]);
+    assert([metrics(@{@"memory":memory})[@"ram"] isEqual:@2]);
+    for (id bad in @[NSNull.null, @YES, @"12", @(-1), @(NAN), @(INFINITY)]) {
+        NSDictionary *partial = metrics(@{@"cpu_usage_pct":@0.25, @"memory":memory, @"sys_power":bad,
+                                          @"gpu_scaled_ratio":bad, @"temp":@{@"cpu_temp_avg":bad}});
+        assert([partial[@"cpu"] isEqual:@25] && [partial[@"ram"] isEqual:@2]);
+        assert(!partial[@"gpu"] && !partial[@"temp"] && !partial[@"power"]);
+        assert(!metrics(@{@"cpu_usage_pct":bad})[@"cpu"]);
+        assert(!metrics(@{@"memory":@{@"ram_usage":bad,@"ram_total":@8589934592}})[@"ram"]);
+        assert(!metrics(@{@"memory":@{@"ram_usage":@0,@"ram_total":bad}})[@"ram"]);
+    }
+    assert(metrics(NSNull.null).count == 0 && metrics(nil).count == 0);
+    assert(!metrics(@{@"memory":NSNull.null,@"temp":@[]})[@"temp"]);
+    assert(!metrics(@{@"gpu_scaled_ratio":@1.1})[@"gpu"]);
+    assert(!metrics(@{@"memory":@{@"ram_usage":@2,@"ram_total":@1}})[@"ram"]);
+    assert(!metrics(@{@"memory":@{@"ram_usage":@0,@"ram_total":@0}})[@"ram"]);
+    NSArray *history = @[sample, @{@"cpu":@30}, @{@"cpu":@35,@"gpu":@0}, @{@"cpu":@40,@"gpu":@10}];
+    assert([metricSamples(history, @"gpu") isEqual:(@[@0,@10])]);
+    assert([metricSamples(history, @"cpu") isEqual:(@[@25,@30,@35,@40])]);
+    assert(metricSamples(history, @"temp").count == 0 && metricSamples(@[], @"cpu").count == 0);
+    assert(metricSamples(@[sample, @{}], @"cpu").count == 0);
+    range = sampleRange(metricSamples(history, @"gpu"));
+    assert(range.x == 0 && range.y == 10);
+    assert([parseDashboardConfig(@{}, NULL)[@"metrics"] isEqual:(@[@"cpu",@"ram",@"power"])]);
+    assert([parseDashboardConfig(@{@"system":@{@"metrics":systemMetricNames()}}, NULL)[@"metrics"] isEqual:systemMetricNames()]);
+    assert(!parseDashboardConfig(@{@"system":@{@"metrics":@[@"gpu",@"gpu"]}}, NULL));
+    assert(!parseDashboardConfig(@{@"system":@{@"metrics":@[@"temperature"]}}, NULL));
 }
