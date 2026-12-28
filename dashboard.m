@@ -3,36 +3,90 @@
 static NSDictionary *settings;
 static NSTimeInterval started;
 
-static NSMutableDictionary *latest;
+@interface DashboardCollectors : NSObject
+@end
 
-static NSData *output(NSArray *args) {
+@implementation DashboardCollectors {
+    NSMutableDictionary *latest, *orcaHosts;
+    NSMutableSet<NSTask *> *tasks;
+    NSMutableSet<dispatch_source_t> *timers;
+    BOOL incompleteList;
+}
+
+- (NSDictionary *)snapshot {
+    @synchronized (self) { return [latest copy]; }
+}
+
+- (void)stop {
+    @synchronized (self) {
+        for (dispatch_source_t timer in timers) dispatch_source_cancel(timer);
+        for (NSTask *task in tasks) [task terminate];
+        timers = nil;
+        tasks = nil;
+    }
+}
+
+- (void)after:(int)seconds run:(dispatch_block_t)work {
+    @synchronized (self) {
+        if (!timers) return;
+        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                                        dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        [timers addObject:timer];
+        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, seconds * NSEC_PER_SEC),
+                                  DISPATCH_TIME_FOREVER, 0);
+        dispatch_source_set_event_handler(timer, ^{
+            @synchronized (self) {
+                dispatch_source_cancel(timer);
+                [self->timers removeObject:timer];
+                if (!self->timers) return;
+            }
+            @autoreleasepool { work(); }
+        });
+        dispatch_resume(timer);
+    }
+}
+
+- (NSTask *)launch:(NSArray *)args {
     NSTask *task = [NSTask new];
     task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/env"];
     task.arguments = args;
-    NSPipe *pipe = [NSPipe pipe];
-    task.standardOutput = pipe;
+    task.standardOutput = [NSPipe pipe];
     task.standardError = NSFileHandle.fileHandleWithNullDevice;
     task.standardInput = NSFileHandle.fileHandleWithNullDevice;
-    if (![task launchAndReturnError:NULL]) return nil;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC),
-                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        if (task.running) [task terminate];
-    });
-    NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
+    @synchronized (self) {
+        if (!tasks || ![task launchAndReturnError:NULL]) return nil;
+        [tasks addObject:task];
+    }
+    return task;
+}
+
+- (void)finish:(NSTask *)task {
     [task waitUntilExit];
+    @synchronized (self) { [tasks removeObject:task]; }
+}
+
+- (NSData *)output:(NSArray *)args {
+    NSTask *task = [self launch:args];
+    if (!task) return nil;
+    __weak NSTask *pending = task;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC),
+                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [pending terminate]; });
+    NSPipe *pipe = task.standardOutput;
+    NSData *data = [pipe.fileHandleForReading readDataToEndOfFile];
+    [self finish:task];
     if (task.terminationStatus || !data.length) return nil;
     return data;
 }
 
-static id query(NSArray *args) {
-    NSData *data = output(args);
+- (id)query:(NSArray *)args {
+    NSData *data = [self output:args];
     return data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
 }
 
 static NSArray *orcaCounts(id result) {
     if (![result isKindOfClass:NSDictionary.class] ||
         ![result[@"agents"] isKindOfClass:NSArray.class] ||
-        [result[@"truncated"] boolValue]) return nil;
+        (result[@"truncated"] && ![result[@"truncated"] isEqual:@NO])) return nil;
     int working = 0, waiting = 0, done = 0;
     for (id agent in result[@"agents"]) {
         if (![agent isKindOfClass:NSDictionary.class]) return nil;
@@ -43,11 +97,6 @@ static NSArray *orcaCounts(id result) {
         else return nil;
     }
     return @[@(working), @(waiting), @(done)];
-}
-
-static NSArray *agentsFor(NSString *environment) {
-    id data = query(@[@"orca", @"agent", @"list", @"--environment", environment, @"--json"]);
-    return [data isKindOfClass:NSDictionary.class] ? orcaCounts(data[@"result"]) : nil;
 }
 
 static int nextDelay(NSArray *counts, int retry) {
@@ -70,29 +119,24 @@ static NSDictionary *combinedCounts(NSDictionary *hosts, BOOL partial) {
     return available ? @{@"partial":@(partial), @"counts":@[@(totals[0]), @(totals[1]), @(totals[2])]} : nil;
 }
 
-static NSMutableDictionary *orcaHosts;
-static BOOL incompleteList = YES;
-
-static void pollHost(NSString *selector, NSMutableDictionary *host, int retry) {
-    @synchronized (latest) {
+- (void)pollHost:(NSString *)selector host:(NSMutableDictionary *)host retry:(int)retry {
+    @synchronized (self) {
         if (orcaHosts[selector] != host) return;
     }
-    NSArray *counts = agentsFor(selector);
-    @synchronized (latest) {
+    id data = [self query:@[@"orca", @"agent", @"list", @"--environment", selector, @"--json"]];
+    NSArray *counts = [data isKindOfClass:NSDictionary.class] ? orcaCounts(data[@"result"]) : nil;
+    @synchronized (self) {
         // A removed pairing can be re-added while its previous request is pending.
         if (orcaHosts[selector] != host) return;
         host[@"counts"] = counts;
         latest[@"orca"] = combinedCounts(orcaHosts, incompleteList);
     }
     int delay = nextDelay(counts, retry);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC),
-                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        pollHost(selector, host, counts ? 0 : delay);
-    });
+    [self after:delay run:^{ [self pollHost:selector host:host retry:counts ? 0 : delay]; }];
 }
 
-static void refreshHosts(void) {
-    id data = query(@[@"orca", @"environment", @"list", @"--json"]);
+- (void)refreshHosts {
+    id data = [self query:@[@"orca", @"environment", @"list", @"--json"]];
     id result = [data isKindOfClass:NSDictionary.class] ? data[@"result"] : nil;
     id list = [result isKindOfClass:NSDictionary.class] ? result[@"environments"] : nil;
     BOOL partial = ![list isKindOfClass:NSArray.class];
@@ -110,7 +154,7 @@ static void refreshHosts(void) {
         [seen addObject:host];
         [selectors addObject:selector];
     }
-    @synchronized (latest) {
+    @synchronized (self) {
         incompleteList = partial;
         for (NSString *key in orcaHosts.allKeys)
             if (![selectors containsObject:key]) [orcaHosts removeObjectForKey:key];
@@ -118,14 +162,11 @@ static void refreshHosts(void) {
             if (orcaHosts[key]) continue;
             NSMutableDictionary *host = [NSMutableDictionary dictionary];
             orcaHosts[key] = host;
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-                pollHost(key, host, 0);
-            });
+            [self after:0 run:^{ [self pollHost:key host:host retry:0]; }];
         }
         latest[@"orca"] = combinedCounts(orcaHosts, partial);
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (partial ? 15 : 300) * NSEC_PER_SEC),
-                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ refreshHosts(); });
+    [self after:partial ? 15 : 300 run:^{ [self refreshHosts]; }];
 }
 
 static NSString *condition(int code, BOOL day) {
@@ -157,22 +198,22 @@ static NSDictionary *weather(id current) {
              @"wind":[NSString stringWithFormat:@"%.1f m/s", wind.doubleValue]};
 }
 
-static NSArray *rexList(NSArray *args, NSString *key) {
-    id data = query([args arrayByAddingObjectsFromArray:@[@"--json", @"--autostart=false"]]);
+- (NSArray *)rexList:(NSArray *)args key:(NSString *)key {
+    id data = [self query:[args arrayByAddingObjectsFromArray:@[@"--json", @"--autostart=false"]]];
     if (![data isKindOfClass:NSDictionary.class]) return nil;
     return [data[key] isKindOfClass:NSArray.class] ? data[key] : nil;
 }
 
-static NSArray *rexCounts(void) {
-    NSArray *sessions = rexList(@[@"rex", @"ls"], @"sessions");
+- (NSArray *)rexCounts {
+    NSArray *sessions = [self rexList:@[@"rex", @"ls"] key:@"sessions"];
     if (!sessions) return nil;
     NSUInteger windows = 0, panes = 0;
     for (id session in sessions) {
         if (![session isKindOfClass:NSDictionary.class]) return nil;
         NSString *sid = session[@"session_id"];
         if (![sid isKindOfClass:NSString.class] || !sid.length) return nil;
-        NSArray *w = rexList(@[@"rex", @"window", @"ls", @"-s", sid], @"windows");
-        NSArray *b = rexList(@[@"rex", @"block", @"ls", @"-s", sid], @"blocks");
+        NSArray *w = [self rexList:@[@"rex", @"window", @"ls", @"-s", sid] key:@"windows"];
+        NSArray *b = [self rexList:@[@"rex", @"block", @"ls", @"-s", sid] key:@"blocks"];
         if (!w || !b) return nil;
         windows += w.count;
         panes += b.count;
@@ -196,11 +237,18 @@ static NSArray *metrics(id data) {
              @(total.doubleValue / 1073741824)];
 }
 
-static void streamMetrics(void) {
-    NSString *command = [NSString stringWithFormat:@"exec macmon pipe -i %d 2>/dev/null",
-                         [settings[@"interval"] intValue] * 1000];
-    FILE *pipe = popen(command.UTF8String, "r");
-    if (!pipe) return;
+- (void)streamMetrics:(int)interval {
+    NSTask *task = [self launch:@[@"macmon", @"pipe", @"-i", @(interval * 1000).stringValue]];
+    if (!task) return;
+    NSPipe *output = task.standardOutput;
+    int fd = dup(output.fileHandleForReading.fileDescriptor);
+    FILE *pipe = fd < 0 ? NULL : fdopen(fd, "r");
+    if (!pipe) {
+        if (fd >= 0) close(fd);
+        [task terminate];
+        [self finish:task];
+        return;
+    }
     NSMutableArray *history = [NSMutableArray array];
     char *line = NULL;
     size_t capacity = 0;
@@ -215,11 +263,12 @@ static void streamMetrics(void) {
             } else {
                 [history removeAllObjects];
             }
-            @synchronized (latest) { latest[@"metrics"] = [history copy]; }
+            @synchronized (self) { latest[@"metrics"] = [history copy]; }
         }
     }
     free(line);
-    pclose(pipe);
+    fclose(pipe);
+    [self finish:task];
 }
 
 static NSDictionary *limits(id data) {
@@ -266,64 +315,91 @@ static NSArray *articles(NSData *data, NSUInteger limit) {
     return items.count ? items : nil;
 }
 
-static void poll(NSString *key, int seconds, id (^fetch)(void)) {
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        while (true) {
-            @autoreleasepool {
-                id value = fetch();
-                @synchronized (latest) { latest[key] = value; }
-            }
-            [NSThread sleepForTimeInterval:seconds];
-        }
-    });
+- (void)poll:(NSString *)key every:(int)seconds fetch:(id (^)(void))fetch {
+    id value = fetch();
+    @synchronized (self) { latest[key] = value; }
+    [self after:seconds run:^{ [self poll:key every:seconds fetch:fetch]; }];
 }
 
-void startDashboard(NSDictionary *config) {
-    settings = config;
-    started = NSProcessInfo.processInfo.systemUptime;
+- (void)start:(NSDictionary *)config {
+    tasks = [NSMutableSet set];
+    timers = [NSMutableSet set];
     latest = [NSMutableDictionary dictionary];
     NSMutableSet *enabled = [NSMutableSet set];
-    for (NSArray *slot in settings[@"slots"]) [enabled addObjectsFromArray:slot];
+    for (NSArray *slot in config[@"slots"]) [enabled addObjectsFromArray:slot];
     if ([enabled containsObject:@"agents"]) {
         NSMutableDictionary *local = [NSMutableDictionary dictionary];
         orcaHosts = [@{@"local":local} mutableCopy];
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ pollHost(@"local", local, 0); });
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ refreshHosts(); });
-        poll(@"rex", 30, ^id{ return rexCounts(); });
+        incompleteList = YES;
+        [self after:0 run:^{ [self pollHost:@"local" host:local retry:0]; }];
+        [self after:0 run:^{ [self refreshHosts]; }];
+        [self after:0 run:^{ [self poll:@"rex" every:30 fetch:^id{ return [self rexCounts]; }]; }];
     }
     if ([enabled containsObject:@"clock-weather"]) {
-        NSDictionary *location = settings[@"weather"];
+        NSDictionary *location = config[@"weather"];
         NSString *url = [NSString stringWithFormat:@"https://api.open-meteo.com/v1/forecast?latitude=%.6f&longitude=%.6f"
             "&current=temperature_2m,weather_code,relative_humidity_2m,is_day,wind_speed_10m&wind_speed_unit=ms&timezone=Asia%%2FSeoul",
             [location[@"latitude"] doubleValue], [location[@"longitude"] doubleValue]];
-        poll(@"weather", 600, ^id{
-            id data = query(@[@"/usr/bin/curl", @"-q", @"-fsS", @"--max-time", @"10", url]);
-            return [data isKindOfClass:NSDictionary.class] ? weather(data[@"current"]) : nil;
-        });
+        [self after:0 run:^{
+            [self poll:@"weather" every:600 fetch:^id{
+                id data = [self query:@[@"/usr/bin/curl", @"-q", @"-fsS", @"--max-time", @"10", url]];
+                return [data isKindOfClass:NSDictionary.class] ? weather(data[@"current"]) : nil;
+            }];
+        }];
     }
     if ([enabled containsObject:@"news"]) {
-        NSString *category = settings[@"category"];
+        NSString *category = config[@"category"];
         NSString *topic = [category isEqual:@"top"] ? @"" : [@"/headlines/section/topic/" stringByAppendingString:category.uppercaseString];
         NSString *url = [NSString stringWithFormat:@"https://news.google.com/rss%@?hl=ko&gl=KR&ceid=KR:ko", topic];
         __block NSArray *cached;
-        poll(@"news", [settings[@"refresh"] intValue], ^id{
-            NSData *data = output(@[@"/usr/bin/curl", @"-q", @"-fsSL", @"--proto", @"=https",
-                @"--max-filesize", @"4194304", @"--max-time", @"15", url]);
-            cached = articles(data, [settings[@"limit"] unsignedIntegerValue]) ?: cached;
-            return cached ?: @[];
-        });
+        [self after:0 run:^{
+            [self poll:@"news" every:[config[@"refresh"] intValue] fetch:^id{
+                NSData *data = [self output:@[@"/usr/bin/curl", @"-q", @"-fsSL", @"--proto", @"=https",
+                    @"--max-filesize", @"4194304", @"--max-time", @"15", url]];
+                cached = articles(data, [config[@"limit"] unsignedIntegerValue]) ?: cached;
+                return cached ?: @[];
+            }];
+        }];
     }
     if ([enabled containsObject:@"codex"]) {
-        poll(@"codex", 300, ^id{
-            return limits(query(@[@"codexbar", @"usage", @"--provider", @"codex", @"--json", @"--no-credits"]));
-        });
+        [self after:0 run:^{
+            [self poll:@"codex" every:300 fetch:^id{
+                return limits([self query:@[@"codexbar", @"usage", @"--provider", @"codex", @"--json", @"--no-credits"]]);
+            }];
+        }];
     }
     if ([enabled containsObject:@"system"]) {
-        poll(@"metrics", 30, ^id{
-            streamMetrics();
-            return nil;
-        });
+        [self after:0 run:^{
+            [self poll:@"metrics" every:30 fetch:^id{
+                [self streamMetrics:[config[@"interval"] intValue]];
+                return nil;
+            }];
+        }];
     }
+}
+@end
+
+static DashboardCollectors *collectors;
+
+void stopDashboard(void) {
+    @synchronized (DashboardCollectors.class) {
+        [collectors stop];
+        collectors = nil;
+    }
+}
+
+void startDashboard(NSDictionary *config) {
+    @synchronized (DashboardCollectors.class) {
+        [collectors stop];
+        settings = config;
+        started = NSProcessInfo.processInfo.systemUptime;
+        collectors = [DashboardCollectors new];
+        [collectors start:config];
+    }
+}
+
+NSDictionary<NSString *, id> *dashboardSnapshot(void) {
+    @synchronized (DashboardCollectors.class) { return [collectors snapshot] ?: @{}; }
 }
 
 static NSColor *color(unsigned rgb) {
@@ -520,8 +596,7 @@ void drawDashboard(void) {
     static NSInteger minute = -1;
     static NSUInteger lastElapsed, newsSeconds;
     static BOOL newsVisible;
-    NSDictionary *snapshot;
-    @synchronized (latest) { snapshot = [latest copy]; }
+    NSDictionary *snapshot = dashboardSnapshot();
     NSDate *now = NSDate.date;
     NSInteger seconds = (NSInteger)now.timeIntervalSince1970;
     NSUInteger elapsed = NSProcessInfo.processInfo.systemUptime - started;
@@ -574,6 +649,21 @@ void drawDashboard(void) {
 }
 
 void testDashboard(void) {
+    NSDictionary *empty = @{@"slots":@[]};
+    startDashboard(empty);
+    DashboardCollectors *previous = collectors;
+    [previous poll:@"rex" every:30 fetch:^id{ return @[@1, @2, @3]; }];
+    NSDictionary *snapshot = dashboardSnapshot();
+    assert([snapshot[@"rex"] isEqual:(@[@1, @2, @3])]);
+    [previous poll:@"rex" every:30 fetch:^id{
+        startDashboard(empty);
+        return @[@4, @5, @6];
+    }];
+    assert(dashboardSnapshot().count == 0 && [snapshot[@"rex"] isEqual:(@[@1, @2, @3])]);
+    assert(![previous launch:@[@"/usr/bin/true"]]);
+    stopDashboard();
+    stopDashboard();
+    assert(dashboardSnapshot() && dashboardSnapshot().count == 0);
     NSArray *slot = @[@"agents", @"news"];
     assert([widgetAt(slot, 19, 20) isEqual:@"agents"]);
     assert([widgetAt(slot, 20, 20) isEqual:@"news"]);
@@ -613,6 +703,9 @@ void testDashboard(void) {
     assert(!weather(@{}));
     NSArray *agents = @[@{@"state":@"blocked"}, @{@"state":@"waiting"}, @{@"state":@"working"}];
     assert([orcaCounts(@{@"agents":agents}) isEqual:(@[@1,@2,@0])]);
+    assert(orcaCounts(@{@"agents":agents, @"truncated":@NO}));
+    assert(!orcaCounts(@{@"agents":agents, @"truncated":NSNull.null}));
+    assert(!orcaCounts(@{@"agents":agents, @"truncated":@YES}));
     assert(!orcaCounts(nil));
     NSDictionary *memory = @{@"ram_usage":@2147483648, @"ram_total":@8589934592};
     NSArray *sample = metrics(@{@"cpu_usage_pct":@0.25, @"memory":memory, @"sys_power":@18.5});

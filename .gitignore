@@ -1,4 +1,6 @@
 /mimo
 /location.local.h
 /config.json
+/.build/
+/Mimo.app/
 .DS_Store

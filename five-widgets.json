@@ -1,0 +1,15 @@
+{
+  "canvas": {
+    "version": 1,
+    "preset": "custom",
+    "prioritizeWaiting": true,
+    "focusOnWait": true,
+    "tiles": [
+      { "x": 0, "y": 0, "width": 800, "height": 80, "widgets": ["clock-weather"], "accent": "auto", "textScale": 100, "locked": false },
+      { "x": 0, "y": 80, "width": 400, "height": 208, "widgets": ["agents"], "accent": "auto", "textScale": 100, "locked": false },
+      { "x": 400, "y": 80, "width": 400, "height": 208, "widgets": ["codex"], "accent": "auto", "textScale": 100, "locked": false },
+      { "x": 0, "y": 288, "width": 400, "height": 192, "widgets": ["system"], "accent": "auto", "textScale": 100, "locked": false },
+      { "x": 400, "y": 288, "width": 400, "height": 192, "widgets": ["news"], "accent": "auto", "textScale": 100, "locked": false }
+    ]
+  }
+}

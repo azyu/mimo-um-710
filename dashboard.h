@@ -1,6 +1,10 @@
 #import <AppKit/AppKit.h>
 
-NSDictionary *loadConfig(NSString *path);
-void startDashboard(NSDictionary *config);
+NSDictionary * _Nonnull loadConfig(NSString * _Nullable path);
+NSDictionary<NSString *, id> * _Nullable parseDashboardConfig(NSDictionary<NSString *, id> * _Nonnull input,
+                                                            NSError * _Nullable * _Nullable error);
+void startDashboard(NSDictionary * _Nonnull config);
+void stopDashboard(void);
+NSDictionary<NSString *, id> * _Nonnull dashboardSnapshot(void);
 void drawDashboard(void);
 void testDashboard(void);

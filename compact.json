@@ -1,0 +1,19 @@
+{
+  "weather": {
+    "location": "Gangnam-gu, Seoul",
+    "latitude": 37.5172,
+    "longitude": 127.0473
+  },
+  "canvas": {
+    "version": 1,
+    "preset": "custom",
+    "prioritizeWaiting": true,
+    "focusOnWait": true,
+    "tiles": [
+      { "x": 0, "y": 0, "width": 464, "height": 120, "widgets": ["clock-weather"], "accent": "auto", "textScale": 100, "locked": false },
+      { "x": 464, "y": 0, "width": 336, "height": 120, "widgets": ["codex"], "accent": "auto", "textScale": 100, "locked": false },
+      { "x": 0, "y": 120, "width": 800, "height": 168, "widgets": ["agents"], "accent": "auto", "textScale": 100, "locked": false },
+      { "x": 0, "y": 288, "width": 800, "height": 192, "widgets": ["system"], "accent": "auto", "textScale": 100, "locked": false }
+    ]
+  }
+}

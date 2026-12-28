@@ -1,0 +1,148 @@
+import SwiftUI
+
+extension DashboardLayout {
+    fileprivate func hasWaitingAgents(_ snapshot: [String: Any]) -> Bool {
+        guard prioritizeWaiting, let orca = snapshot["orca"] as? [String: Any],
+              let counts = orca["counts"] as? [NSNumber], counts.count == 3, counts[1].intValue > 0,
+              counts.allSatisfy({ CFGetTypeID($0) != CFBooleanGetTypeID() && ($0 as? Int ?? -1) >= 0 })
+        else { return false }
+        return tiles.contains { $0.widgets.contains(.agents) }
+    }
+
+    func outputLayout(snapshot: [String: Any]) -> Self {
+        guard focusOnWait, hasWaitingAgents(snapshot) else { return self }
+        var output = self
+        let order: [Widget] = [.agents, .clock, .system, .codex, .news]
+        let frames = Self.frames(.focus)
+        output.tiles = []
+        for widget in order {
+            guard var tile = tiles.first(where: { $0.widgets.contains(widget) }) else { continue }
+            let frame = frames[output.tiles.count]
+            tile.widgets = [widget]
+            tile.x = Int(frame.minX)
+            tile.y = Int(frame.minY)
+            tile.width = Int(frame.width)
+            tile.height = Int(frame.height)
+            output.tiles.append(tile)
+            if output.tiles.count == frames.count { break }
+        }
+        output.preset = output.tiles.count == 3 ? .focus : .custom
+        if output.tiles.count == 1 { output.tiles[0].width = 800 }
+        if output.tiles.count == 2 { output.tiles[1].height = 480 }
+        return output
+    }
+}
+
+struct Playback {
+    private var start = ProcessInfo.processInfo.systemUptime
+    private var last = 0
+    private var reading = false
+    private var newsSeconds = 0
+
+    struct State {
+        let widgets: [Widget]
+        let page, remaining: Int
+        let priority: Bool
+    }
+
+    mutating func state(for layout: DashboardLayout, snapshot: [String: Any], seconds: Int? = nil) -> State {
+        let elapsed = seconds ?? max(0, Int(ProcessInfo.processInfo.systemUptime - start))
+        if elapsed < last { newsSeconds = 0 }
+        else if reading { newsSeconds += elapsed - last }
+        last = elapsed
+        let waiting = layout.hasWaitingAgents(snapshot)
+        let interval = layout.settings.rotate
+        let widgets = layout.tiles.map { $0.visible(at: elapsed, rotate: interval, waiting: waiting) }
+        reading = widgets.contains(.news) && (snapshot["news"] as? [[String: String]])?.isEmpty == false
+        return State(widgets: widgets, page: newsSeconds / layout.settings.articleSeconds,
+                     remaining: interval - elapsed % interval, priority: waiting)
+    }
+}
+
+struct DashboardScreen: View {
+    let layout: DashboardLayout
+    let state: Playback.State
+    let snapshot: [String: Any]
+    let date: Date
+
+    private let background = Color(red: 9/255, green: 14/255, blue: 22/255)
+    private let line = Color(red: 37/255, green: 50/255, blue: 68/255)
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            background
+            ForEach(layout.tiles.indices, id: \.self) { i in
+                let tile = layout.tiles[i]
+                WidgetView(widget: state.widgets[i], tile: tile, settings: layout.settings,
+                           snapshot: snapshot, date: date, page: state.page)
+                    .frame(width: CGFloat(tile.width), height: CGFloat(tile.height))
+                    .background(background)
+                    .clipped()
+                    .overlay(alignment: .top) {
+                        if tile.y > 0 { line.frame(height: 2).padding(.horizontal, 16) }
+                    }
+                    .overlay(alignment: .leading) {
+                        if tile.x > 0 { line.frame(width: 2).padding(.vertical, 12) }
+                    }
+                    .offset(x: CGFloat(tile.x), y: CGFloat(tile.y))
+            }
+        }
+        .frame(width: 800, height: 480)
+        .environment(\.colorScheme, .dark)
+    }
+
+    @MainActor func render() -> CGImage? {
+        let renderer = ImageRenderer(content: self)
+        renderer.scale = 1
+        renderer.isOpaque = true
+        return renderer.cgImage
+    }
+
+    static func waitingPreview(for draft: DashboardLayout) -> Self {
+        var snapshot = sample
+        snapshot["orca"] = ["counts": [3, 2, 12], "partial": false] as [String: Any]
+        let layout = draft.outputLayout(snapshot: snapshot)
+        var time = Playback()
+        let state = time.state(for: layout, snapshot: snapshot)
+        return Self(layout: layout, state: state, snapshot: snapshot, date: Date())
+    }
+
+    static func rgba(_ image: CGImage) -> Data? {
+        guard image.width == 800, image.height == 480 else { return nil }
+        var pixels = Data(count: 800 * 480 * 4)
+        let drawn = pixels.withUnsafeMutableBytes { bytes in
+            guard let buffer = CGContext(data: bytes.baseAddress, width: 800, height: 480,
+                                         bitsPerComponent: 8, bytesPerRow: 800 * 4,
+                                         space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue |
+                                            CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
+            buffer.draw(image, in: CGRect(x: 0, y: 0, width: 800, height: 480))
+            return true
+        }
+        return drawn ? pixels : nil
+    }
+
+    static let sample: [String: Any] = {
+        let loads = [23, 16, 12, 28, 38, 23, 43, 81, 38, 27, 32, 40, 23, 16, 18,
+                     22, 38, 32, 56, 48, 29, 37, 43, 36, 22, 13, 19, 22, 37, 28]
+        let metrics = loads.enumerated().map { index, load -> [Double] in
+            let i = Double(index)
+            return [Double(load), 18 + i * 0.25 + sin(i / 2) * 1.2, Double(load) * 0.28 + 5 + cos(i) * 2, 48]
+        }
+        return [
+            "weather": ["symbol": "cloud.sun.fill", "temp": "8.4°C", "humidity": "42%", "wind": "2.1 m/s"],
+            "orca": ["counts": [3, 0, 12], "partial": false] as [String: Any],
+            "rex": [4, 8, 16], "metrics": metrics,
+            "codex": [300: ["used": 31.0, "reset": Date().addingTimeInterval(7800)],
+                      10080: ["used": 68.0, "reset": Date().addingTimeInterval(190800)]],
+            "news": [
+                ["title": "서울의 아침을 여는 한강 자전거 길", "source": "생활"],
+                ["title": "밤하늘을 올려다볼 시간, 이달의 별자리", "source": "과학"],
+                ["title": "도심에서 만나는 작은 독립 서점 다섯 곳", "source": "문화"],
+                ["title": "작업 환경을 바꾸는 데스크 셋업 이야기", "source": "기술"],
+                ["title": "주말에 가볼 만한 전시와 공연", "source": "문화"],
+                ["title": "숲길 따라 걷는 서울 둘레길", "source": "생활"]
+            ]
+        ]
+    }()
+}

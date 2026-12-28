@@ -1,12 +1,160 @@
 # mimo-um-710
 
-Turn a MIMO UM-710 into a standalone 800 × 480 dashboard on macOS. The CLI sends RGB565 pixels directly over USB. It needs no virtual desktop or screen recording permission.
+**English** · [Korean](README.ko.md)
 
-![MIMO dashboard with weather for Gangnam-gu, Seoul, Orca agents, Rex sessions and system metrics](dashboard.png)
+Turn a MIMO UM-710 into an 800 × 480 dashboard for your Mac. Arrange widgets in the SwiftUI menu bar app or send a message from the [command line](#command-line). Both write pixels directly over USB without a virtual desktop or screen recording permission.
+
+![Mimo sample dashboard with a clock, weather, Codex usage, Orca agents, Rex sessions and CPU, RAM and power graphs](docs/screenshots/compact.png)
+
+## macOS app
+
+You can build and preview a layout without a panel. The editor uses Korean labels. The steps below use keyboard shortcuts and button positions.
+
+### Build and run
+
+Install Homebrew and Xcode Command Line Tools with a current Swift compiler. The app requires macOS 14 or later. A newer libusb build can raise that minimum. Run these commands from the repository root.
+
+```sh
+brew install libusb
+make app
+open Mimo.app
+```
+
+Press **⌘O** and open [compact.json](compact.json) to see the four tiles above with sample data. The clock shows the current time in Seoul. Opening the file starts neither live collection nor USB output. To include news, try [five-widgets.json](five-widgets.json).
+
+The Makefile defaults to the Apple Silicon Homebrew prefix. For another prefix, run `make app USB="$(brew --prefix libusb)"`. The locally signed `Mimo.app` contains libusb and its license. The build leaves the app in the project directory without installing or notarizing it.
+
+### Edit and preview
+
+1. Select the **Codex** tile at the top right. Drag a white handle to resize it, or drag inside the tile to move it. Press **⌘Z** to undo.
+2. Use the right sidebar to set the position, size, layer order, lock, accent color and text size. Arrow keys move the selected tile by 1 px. Hold Shift for 10 px. The checkbox above the canvas snaps drags to an 8 px grid.
+3. Use **+** in the right sidebar to rotate multiple widgets in the same tile. The arrows change their order. The shared interval defaults to 20 seconds.
+4. Press **⌘S** to save and apply the draft. While you edit, a connected panel keeps showing the last applied layout.
+
+![The top of the editor canvas with eight resize handles around the selected Codex tile](docs/screenshots/resize.png)
+
+The four buttons above the canvas select the following layouts, from left to right.
+
+| Layout | How it works |
+| --- | --- |
+| **Three rows** | Drag the dividers to adjust row heights. |
+| **Grid** | Arrange four equal tiles in a 2 × 2 grid. |
+| **Focus** | Put one large tile on the left and two smaller tiles on the right. |
+| **Free layout** | Drag widgets from the left sidebar to add up to 16 tiles. |
+
+In a fixed layout, drop a widget from the left sidebar onto a tile to replace its contents. Drag one tile onto another to swap them. Switching to a smaller preset can remove tiles. Use **⌘Z** to restore them.
+
+### Waiting agents
+
+Both examples enable the two checkboxes near the bottom of the right sidebar. The first pins the agents widget in its tile when Orca reports a waiting or blocked agent. The second temporarily enlarges that tile on the panel. The canvas keeps its original layout. The panel returns to that layout when the wait ends.
+
+Click the link below the checkboxes to preview two waiting agents without sending a frame.
+
+### Send to the UM-710
+
+1. Use the sliders button at the bottom left to check the [data sources](#data-sources). Live weather sends the configured coordinates to Open-Meteo. Press **Return** to confirm changes, then **⌘S** to apply them.
+2. To check live data without writing to USB, turn on the switch below the canvas on the right. It uses the applied settings. If the draft changes which sources to query, the canvas shows sample data until you apply it.
+3. Connect the UM-710. Stop any other client using it, including the CLI dashboard. Quit DisplayLink Manager if it holds the USB interface.
+4. Click **▶** at the top right. This saves any pending edits, starts live collection and replaces the panel contents. Click **■** to stop and restore the previous preview mode. The last frame may remain on the panel.
+
+Closing the editor leaves output running. Use the Mimo menu bar item to reopen the editor, reconnect, stop or quit. Mimo retries a failed USB connection after 4 seconds and reconnects when the Mac wakes.
+
+### Files
+
+**⌘O** imports an app layout or a [three-row CLI configuration](#dashboard) into the draft. The app never opens the CLI's private `config.json` automatically.
+
+| File | Purpose |
+| --- | --- |
+| `~/Library/Application Support/Mimo/layout.json` | Last applied layout |
+| `previous.json` in the same directory | Previous valid layout |
+| `unreadable-<id>.json` in the same directory | Copy of an unreadable file before Mimo saves a replacement |
+
+The export menu next to the folder icon saves the draft. Its first item preserves the version 1 `canvas`, appearance, rotation and waiting settings. The second item is available only in three-row mode. It exports a CLI configuration without app-only settings. **Both exports contain the configured weather coordinates.** Review them before sharing.
+
+## Command line
+
+With the same build tools and libusb installed, run the offline self-test from the repository root.
+
+```sh
+make
+./mimo --self-test
+```
+
+A successful self-test exits silently and needs no display. For a nonstandard Homebrew prefix, use `make USB="$(brew --prefix libusb)"`.
+
+**The commands below write to the panel.** Stop output in the app first. Run one command at a time. Press **Ctrl+C** to stop a dashboard.
+
+| Command | Result |
+| --- | --- |
+| `./mimo "Hello"` | Display a single UTF-8 message |
+| `date \| ./mimo` | Display text from standard input |
+| `./mimo ""` | Clear the panel |
+| `./mimo dashboard` | Load `config.json` from the current directory if present, otherwise use the defaults |
+| `./mimo dashboard --config news.json` | Show [news](news.json) in the middle row |
+| `./mimo dashboard --config mixed.json` | [Rotate widgets](mixed.json) in the middle and bottom rows |
+
+## Dashboard
+
+The CLI accepts three rows. [compact.json](compact.json) and [five-widgets.json](five-widgets.json) use the app's free layout and work only in the app.
+
+Start with [config.example.json](config.example.json) for your private `config.json`. An explicit `--config` file replaces the local configuration. Missing settings use built-in defaults. Restart the CLI dashboard after editing a file.
+
+```json
+{
+  "layout": {
+    "top": "clock-weather",
+    "middle": ["agents", "news"],
+    "bottom": ["system", "codex"]
+  },
+  "heights": [80, 200, 200],
+  "rotate": 20
+}
+```
+
+This example keeps the clock visible. Every 20 seconds the middle row switches between agents and news, and the bottom row switches between system graphs and Codex usage. Each row accepts one widget name or an ordered list of distinct names. The default rows are `clock-weather`, `agents` and `system`.
+
+| Setting | Default | Allowed values |
+| --- | --- | --- |
+| `heights` | `[80, 200, 200]` | Three integers from 40 to 400 px, totaling 480 |
+| `rotate` | 20 | 1–86400 seconds between widget changes |
+| `news.category` | `top` | `top`, `nation`, `world`, `business`, `technology`, `science`, `sports` |
+| `news.limit` | 10 | 1–100 headlines |
+| `news.refresh` | 300 | 60–86400 seconds between requests |
+| `news.rotate` | 10 | 1–86400 seconds of visible time per page of up to 5 headlines |
+| `system.interval` | 2 | 1–60 seconds per sample |
+| `system.metrics` | `["cpu", "ram", "power"]` | One or more of these metrics in display order, without duplicates |
+
+## Data sources
+
+The app starts collection when you enable live preview or USB output. The CLI starts it with `dashboard`. Only widgets in the applied layout collect data. A rotating widget keeps collecting while hidden. A dash indicates an unavailable reading.
+
+| Widget | Source and behavior |
+| --- | --- |
+| `clock-weather` | The clock uses Korea Standard Time. [Open-Meteo](https://open-meteo.com/) receives the configured coordinates every 10 minutes. Mimo maps weather codes to SF Symbols. Weather data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). |
+| `agents` | `orca` counts working, waiting and completed agents across local and paired environments. Blocked agents count as waiting. `rex` counts local sessions, windows and panes every 30 seconds. |
+| `system` | [macmon](https://github.com/vladkens/macmon) supplies CPU usage, used RAM and system power. Graphs show the last 30 samples. CPU and RAM use fixed scales. The power scale follows recent peaks. |
+| `codex` | `codexbar` checks 5-hour and weekly usage and reset times every 5 minutes. |
+| `news` | [Google News Korea](https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko) supplies headlines in Korean. The app fits the page to the tile. If a refresh fails, Mimo keeps the last successful feed in memory. |
+
+Install optional commands on your `PATH` for the widgets you use. For system graphs, run `brew install macmon`. Mimo was tested with macmon 0.12.3.
+
+**Orca polling.** Mimo polls each host independently, waiting 15 seconds after an active response or 60 seconds after an idle one. New work on an idle host may take a minute to appear. Failed requests retry after 15, 30, 60 and then 120 seconds. A partial count means some hosts are missing. Mimo refreshes the paired environment list every 5 minutes.
+
+**Weather location.** The default is Gangnam-gu, Seoul. To change it, set all three fields in the selected JSON file. The label controls the displayed name. The coordinates determine the forecast. Mimo ignores `location.local.h`.
+
+```json
+{
+  "weather": {
+    "location": "Gangnam-gu, Seoul",
+    "latitude": 37.5172,
+    "longitude": 127.0473
+  }
+}
+```
 
 ## Hardware
 
-The Nanovision MIMO UM-710 is a 7-inch USB LCD. A single Mini-B connector carries both power and display data. The CLI draws directly into the display controller's framebuffer, so the Mac's pointer and windows stay on the desktop.
+Mimo was tested on Apple Silicon with a Nanovision MIMO UM-710 identified as `17e9:401a`. One Mini-B cable carries power and display data. Hanwha notes that some setups require two USB ports on the computer. The driver checks the USB ID, interface, EDID checksum and display timing before enabling the panel. Other models and revisions remain untested. The exact DisplayLink chip model is unknown.
 
 ### Published UM-710 specifications
 
@@ -33,98 +181,25 @@ Sources include the [Nanovision user manual, page 19](https://www.manualslib.com
 | Vendor ID and product ID | `0x17e9` / `0x401a` |
 | USB specification / device revision | `bcdUSB 0x0200` / `bcdDevice 0x0007` |
 | Interface 0 | Vendor-specific (0xff), bulk OUT `0x01`, interrupt IN `0x82` |
-| Interface 1 | HID (0x03), one endpoint. The CLI leaves it alone. |
+| Interface 1 | HID (0x03), one endpoint. Mimo leaves it alone. |
 | EDID pixel clock | 33 MHz |
 | Horizontal timing | 800 active + 40 front porch + 128 sync + 88 back porch = 1,056 pixels |
 | Vertical timing | 480 active + 1 front porch + 3 sync + 21 back porch = 505 lines |
 | Nominal refresh | 33,000,000 / (1,056 × 505) ≈ 61.88 Hz |
 
-The panel refreshes independently of USB updates. The dashboard updates the clock every second and reuses the rest of the image until the minute or data changes. It sends changed 200-pixel blocks in batches of up to 32. A full RGB565 frame (65,536 colors) contains 768,000 bytes before command headers.
-
-The CLI checks the USB ID, interface, EDID checksum and timing before enabling the display. Other MIMO models and panel revisions remain untested. The exact DisplayLink chip model is unknown.
-
-## Build and run
-
-Tested on Apple Silicon with a DisplayLink device identified as `17e9:401a`. The program checks the panel timing before sending pixels. Quit DisplayLink Manager if it holds the USB interface.
-
-Install Xcode Command Line Tools and Homebrew, then run these commands.
-
-```sh
-brew install libusb macmon
-make
-./mimo --self-test
-./mimo dashboard
-```
-
-The self-test runs without a monitor. Press Ctrl+C to stop dashboard updates.
-
-To display a single message, pass UTF-8 text as an argument or pipe it to the CLI.
-
-```sh
-./mimo "안녕하세요"
-date | ./mimo
-./mimo ""
-```
-
-An empty message clears the panel.
-
-## Dashboard
-
-Run these commands from the project directory. Restart the dashboard after editing a file.
-
-```sh
-./mimo dashboard                      # config.json or built-in defaults
-./mimo dashboard --config news.json   # News instead of agent counts
-./mimo dashboard --config mixed.json  # Rotate the middle and bottom widgets
-```
-
-Use [config.example.json](config.example.json) as a starting point for your private `config.json`. An explicit file replaces the local file. Missing settings use built-in defaults. The default layout shows `clock-weather`, `agents` and `system` in 80, 200 and 200 pixel areas.
-
-```json
-{
-  "layout": {
-    "top": "clock-weather",
-    "middle": ["agents", "news"],
-    "bottom": ["system", "codex"]
-  },
-  "rotate": 20
-}
-```
-
-Each slot accepts one widget name or an ordered array of distinct names. Arrays advance every `rotate` seconds (1–86400). Only widgets in the layout start collectors. Rotating widgets keep collecting while hidden.
-
-`heights` sets the top, middle and bottom areas in pixels. The three positive integers must total 480. The default is `[80, 200, 200]`.
-
-| Setting | Default | Options |
-| --- | --- | --- |
-| `news.category` | `top` | `top`, `nation`, `world`, `business`, `technology`, `science`, `sports` |
-| `news.limit` | 10 | 1–100 headlines |
-| `news.refresh` | 300 | 60–86400 seconds between feed requests |
-| `news.rotate` | 10 | 1–86400 seconds of visible time per group of up to five headlines |
-| `system.interval` | 2 | 1–60 seconds per sample |
-| `system.metrics` | `["cpu", "ram", "power"]` | Ordered subset of these metrics |
-
-The news widget displays headlines from [Google News Korea](https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko) at 24 pt. Each row pairs a headline with its right-aligned publisher. Long headlines end with an ellipsis. It keeps the last successful feed in memory if a refresh fails.
-
-The clock uses Korean Standard Time. The dashboard reads the following optional commands from your PATH. A dash indicates unavailable data.
-
-- `orca` counts agents across local and paired remote environments. Each host polls independently. After a response, the dashboard waits 15 seconds if agents are working or waiting, or 60 seconds if the host is idle. New work on an idle host may take a minute to appear. Failed hosts retry after 15, 30, 60 and then 120 seconds. **일부 집계** indicates that some hosts are missing from the total. The paired environment list refreshes every 5 minutes.
-- `rex` counts local sessions, windows and panes. It waits 30 seconds between polls.
-- `codexbar` supplies the optional `codex` widget with 5-hour and weekly usage and reset times.
-- [macmon](https://github.com/vladkens/macmon) streams CPU usage, used RAM and system power every 2 seconds. The graphs show the last 30 samples. CPU and RAM use fixed scales. The power scale adjusts to the recent peak. Tested with macmon 0.12.3.
-
-Weather data comes from [Open-Meteo](https://open-meteo.com/) under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The dashboard sends the configured coordinates every 10 minutes and converts weather codes into SF Symbols.
-
-The default location is Gangnam-gu, Seoul. Set all three weather fields in the selected JSON file. The dashboard no longer reads `location.local.h`.
-
-```json
-{
-  "weather": {
-    "location": "서울시 강남구",
-    "latitude": 37.5172,
-    "longitude": 127.0473
-  }
-}
-```
+The panel refreshes independently of USB updates. The dashboard updates the clock every second. The shared USB driver sends changed 200-pixel blocks in batches of up to 32. A full RGB565 frame (65,536 colors) contains 768,000 bytes before command headers.
 
 The USB implementation follows the [Linux DRM udl protocol and display timing code](https://github.com/torvalds/linux/tree/v6.6/drivers/gpu/drm/udl).
+
+## Verification
+
+Run these checks from the repository root without a panel. The tests cover the CLI, USB packet encoding, layout import and export, editing, rendering, rotation and waiting behavior.
+
+```sh
+make test
+.build/mimo/Tests --screenshots
+```
+
+The test runner prints `Mimo tests passed`. The second command writes sample PNGs to `.build/mimo/`.
+
+**Hardware test.** Stop other panel clients before running `.build/mimo/Tests --panel`. It writes all four layouts to the UM-710, checks repeated frames, exercises live system metrics and reconnection, and leaves a static sample on the panel.
