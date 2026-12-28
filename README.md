@@ -46,7 +46,7 @@ In a fixed layout, drop a widget from the left sidebar onto a tile to replace it
 
 ### Preview music, weather and calendar
 
-Press **⌘O** and open [daily.json](daily.json) to preview Now Playing, daily weather, the calendar and weekly weather in a 2 × 2 grid with sample data. For live data, press **⌘S** to apply the layout, then turn on **실시간 데이터** below the canvas. See [Data sources](#data-sources) for permissions.
+Press **⌘O** and open [daily.json](daily.json) to preview Now Playing, daily weather, the calendar and weekly weather in a 2 × 2 grid with sample data. For live data, press **⌘S** to apply the layout, then turn on the switch below the canvas on the right. See [Data sources](#data-sources) for permissions.
 
 ![A track in progress, hourly weather, a month with today highlighted and a seven-day forecast](docs/screenshots/daily.png)
 
@@ -147,13 +147,15 @@ The app starts collection when you enable live preview or USB output. The CLI st
 | `codex` | `codexbar` checks 5-hour and weekly usage and reset times every 5 minutes. |
 | `news` | [Google News Korea](https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko) supplies headlines in Korean. The app fits the page to the tile. If a refresh fails, Mimo keeps the last successful feed in memory. |
 
-Open **데이터 설정 → 권한 관리** to check **음악 앱 자동화** (Music automation) and **캘린더 전체 접근** (Full Access to Calendars). Mimo shows **사용 안 함** (unused) if the draft lacks the corresponding widget. Calendar access also appears unused when **다가오는 일정 표시** is off.
+**Permissions.** Click the sliders button at the bottom left to open data settings. The first section lists Music automation and full access to calendars, in that order.
 
-- For **허용 필요**, click **권한 요청** to request access now. Otherwise, Mimo asks when the widget first collects live data.
-- For **거부됨**, click **시스템 설정 열기**. Mimo checks access again when you return from System Settings.
-- Clicking **취소** does not revoke access granted in macOS.
+- A **minus sign** means the permission is unused. This happens when the draft lacks the corresponding widget or when upcoming events are off for the calendar.
+- An **orange question mark** means Mimo needs permission. Click the button on the right to request access now, or wait for Mimo to ask when the widget first collects live data.
+- A **red ×** means access was denied. Click the button on the right to open System Settings. Mimo checks access again when you return.
 
-**Calendar events.** Enable **데이터 설정 → 권한 관리 → 다가오는 일정 표시**. Click **완료** and press **⌘S**. Mimo never edits events. Event titles can remain on the panel after you stop output.
+Pressing **Esc** to cancel does not revoke permissions already granted in macOS.
+
+**Calendar events.** In data settings, turn on the option below the calendar permission to show upcoming events. Press **Return**, then **⌘S** to apply the change. Mimo never edits events. Event titles can remain on the panel after you stop output.
 
 **Weather widgets.** Mimo sends the configured coordinates to [Open-Meteo](https://open-meteo.com/) about every 10 minutes. All active weather widgets share one request. Mimo uses Korea Standard Time and maps weather codes to SF Symbols. Weather data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
