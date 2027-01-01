@@ -400,12 +400,15 @@ static NSDictionary *limits(id data) {
 static NSArray *articles(NSData *data, NSUInteger limit) {
     if (!data || [data rangeOfData:[@"<!DOCTYPE" dataUsingEncoding:NSUTF8StringEncoding]
                            options:0 range:NSMakeRange(0, data.length)].location != NSNotFound) return nil;
-    NSXMLDocument *rss = [[NSXMLDocument alloc] initWithData:data options:NSXMLNodeLoadExternalEntitiesNever error:NULL];
-    NSXMLElement *channel = [rss.rootElement elementsForName:@"channel"].firstObject;
+    NSXMLDocument *xml = [[NSXMLDocument alloc] initWithData:data options:NSXMLNodeLoadExternalEntitiesNever error:NULL];
+    NSXMLElement *root = xml.rootElement;
+    BOOL atom = [root.localName isEqual:@"feed"] && [root.URI isEqual:@"http://www.w3.org/2005/Atom"];
+    NSXMLElement *channel = atom ? root : [root elementsForName:@"channel"].firstObject;
     NSMutableArray *items = [NSMutableArray array];
-    for (NSXMLElement *item in [channel elementsForName:@"item"]) {
-        NSString *title = [item elementsForName:@"title"].firstObject.stringValue;
-        NSString *source = [item elementsForName:@"source"].firstObject.stringValue ?: @"";
+    for (NSXMLElement *item in [channel elementsForName:atom ? @"entry" : @"item"]) {
+        NSString *title = [[item elementsForName:@"title"].firstObject.stringValue
+                           stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        NSString *source = atom ? @"" : [item elementsForName:@"source"].firstObject.stringValue ?: @"";
         NSString *suffix = [@" - " stringByAppendingString:source];
         if (source.length && [title hasSuffix:suffix]) title = [title substringToIndex:title.length-suffix.length];
         if (!title.length) continue;
@@ -442,13 +445,17 @@ static NSArray *articles(NSData *data, NSUInteger limit) {
         [self after:0 run:^{ [self poll:@"now-playing" every:2 fetch:^id{ return [personal nowPlaying]; }]; }];
     if ([enabled containsObject:@"calendar"] && [config[@"showEvents"] boolValue])
         [self after:0 run:^{ [self poll:@"calendar" every:15 fetch:^id{ return [personal calendar]; }]; }];
-    if ([enabled containsObject:@"news"]) {
-        NSString *category = config[@"category"];
-        NSString *topic = [category isEqual:@"top"] ? @"" : [@"/headlines/section/topic/" stringByAppendingString:category.uppercaseString];
-        NSString *url = [NSString stringWithFormat:@"https://news.google.com/rss%@?hl=ko&gl=KR&ceid=KR:ko", topic];
+    for (NSString *feed in @[@"news", @"geeknews"]) {
+        if (![enabled containsObject:feed]) continue;
+        NSString *url = @"https://news.hada.io/rss/news";
+        if ([feed isEqual:@"news"]) {
+            NSString *category = config[@"category"];
+            NSString *topic = [category isEqual:@"top"] ? @"" : [@"/headlines/section/topic/" stringByAppendingString:category.uppercaseString];
+            url = [NSString stringWithFormat:@"https://news.google.com/rss%@?hl=ko&gl=KR&ceid=KR:ko", topic];
+        }
         __block NSArray *cached;
         [self after:0 run:^{
-            [self poll:@"news" every:[config[@"refresh"] intValue] fetch:^id{
+            [self poll:feed every:[config[@"refresh"] intValue] fetch:^id{
                 NSData *data = [self output:@[@"/usr/bin/curl", @"-q", @"-fsSL", @"--proto", @"=https",
                     @"--max-filesize", @"4194304", @"--max-time", @"15", url]];
                 cached = articles(data, [config[@"limit"] unsignedIntegerValue]) ?: cached;
@@ -826,7 +833,6 @@ static void drawNews(NSArray *items, NSUInteger page) {
         return;
     }
     NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
-    style.lineBreakMode = NSLineBreakByTruncatingMiddle;
     NSDictionary *headline = @{NSFontAttributeName:[NSFont systemFontOfSize:24 weight:NSFontWeightSemibold],
                                NSForegroundColorAttributeName:color(ink), NSParagraphStyleAttributeName:style};
     NSDictionary *publisher = @{NSFontAttributeName:[NSFont systemFontOfSize:18 weight:NSFontWeightMedium],
@@ -834,6 +840,7 @@ static void drawNews(NSArray *items, NSUInteger page) {
     NSUInteger rows = MIN(5UL, items.count);
     for (NSUInteger row = 0; row < rows; row++) {
         NSDictionary *item = items[(page * rows + row) % items.count];
+        style.lineBreakMode = [item[@"source"] length] ? NSLineBreakByTruncatingMiddle : NSLineBreakByTruncatingTail;
         NSMutableAttributedString *line = [[NSMutableAttributedString alloc] initWithString:item[@"title"] attributes:headline];
         if ([item[@"source"] length]) {
             NSString *source = [NSString stringWithFormat:@" [%@]", item[@"source"]];
@@ -851,23 +858,26 @@ static NSString *widgetAt(NSArray *slot, NSUInteger elapsed, NSUInteger rotate) 
 void drawDashboard(void) {
     static NSDictionary *previous;
     static NSInteger minute = -1;
-    static NSUInteger lastElapsed, newsSeconds;
-    static BOOL newsVisible;
+    static NSUInteger lastElapsed, newsSeconds[2];
+    static BOOL newsVisible[2];
+    NSArray *feeds = @[@"news", @"geeknews"];
     NSDictionary *snapshot = dashboardSnapshot();
     NSDate *now = NSDate.date;
     NSInteger seconds = (NSInteger)now.timeIntervalSince1970;
     NSUInteger elapsed = NSProcessInfo.processInfo.systemUptime - started;
     NSUInteger rotate = [settings[@"rotate"] unsignedIntegerValue];
     NSUInteger articleSeconds = [settings[@"articleSeconds"] unsignedIntegerValue];
-    NSUInteger oldArticle = newsSeconds / articleSeconds;
-    if (newsVisible && [previous[@"news"] count]) newsSeconds += elapsed - lastElapsed;
-    NSUInteger article = newsSeconds / articleSeconds;
     BOOL redraw = minute != seconds/60 || ![snapshot isEqual:previous] ||
-                  elapsed/rotate != lastElapsed/rotate || article != oldArticle;
+                  elapsed/rotate != lastElapsed/rotate;
+    for (NSUInteger i = 0; i < feeds.count; i++) {
+        NSUInteger oldPage = newsSeconds[i] / articleSeconds;
+        if (newsVisible[i] && [previous[feeds[i]] count]) newsSeconds[i] += elapsed - lastElapsed;
+        redraw |= newsSeconds[i] / articleSeconds != oldPage;
+        newsVisible[i] = NO;
+    }
     previous = snapshot;
     lastElapsed = elapsed;
     minute = seconds/60;
-    newsVisible = NO;
     if (redraw) {
         bar(0, 0, 800, 480, 0x090e16);
         NSArray *heights = settings[@"heights"];
@@ -881,9 +891,10 @@ void drawDashboard(void) {
     tops[2] = tops[1] + heights[1];
     for (int i = 0; i < 3; i++) {
         NSString *widget = widgetAt(settings[@"slots"][i], elapsed, rotate);
-        BOOL clock = [widget isEqual:@"clock-weather"], news = [widget isEqual:@"news"];
+        NSUInteger feed = [feeds indexOfObject:widget];
+        BOOL clock = [widget isEqual:@"clock-weather"], news = feed != NSNotFound;
         BOOL music = [widget isEqual:@"now-playing"], calendar = [widget isEqual:@"calendar"];
-        newsVisible |= news;
+        if (news) newsVisible[feed] = YES;
         if (!redraw && !clock && !(music && [snapshot[widget][@"state"] isEqual:@"playing"])) continue;
         BOOL middle = news || [widget isEqual:@"agents"];
         BOOL compactClock = clock && heights[i] <= 100;
@@ -905,10 +916,8 @@ void drawDashboard(void) {
         CGContextScaleCTM(ctx, 1, scale);
         if (!redraw) drawSeconds(seconds);
         else if (clock) drawClock(snapshot, now, seconds, heights[i] <= 100);
-        else if (news) {
-            NSArray *items = snapshot[@"news"];
-            drawNews(items, article);
-        } else if (middle) drawAgents(snapshot);
+        else if (news) drawNews(snapshot[widget], newsSeconds[feed] / articleSeconds);
+        else if (middle) drawAgents(snapshot);
         else if ([widget isEqual:@"system"]) drawSystem(snapshot);
         else drawCodex(snapshot);
         [NSGraphicsContext restoreGraphicsState];
@@ -969,6 +978,11 @@ void testDashboard(void) {
         "</item><item><title>C</title></item></channel></rss>";
     NSArray *feed = articles([rss dataUsingEncoding:NSUTF8StringEncoding], 1);
     assert(feed.count == 1 && [feed[0][@"title"] isEqual:@"A & B"] && [feed[0][@"source"] isEqual:@"Test"]);
+    NSString *atom = @"<feed xmlns='http://www.w3.org/2005/Atom'><title>GeekNews</title>"
+        "<entry><title> </title></entry><entry><title> A &amp; B - 기술 </title><source>Site</source>"
+        "<author><name>Author</name></author><content>Body</content></entry><entry><title>Next</title></entry></feed>";
+    NSArray *geek = articles([atom dataUsingEncoding:NSUTF8StringEncoding], 1);
+    assert(geek.count == 1 && [geek[0][@"title"] isEqual:@"A & B - 기술"] && ![geek[0][@"source"] length]);
     assert(!articles(nil, 10));
     NSDictionary *window = @{@"usedPercent":@9, @"windowMinutes":@300};
     NSDictionary *usage = limits(@[@{@"provider":@"codex", @"usage":@{@"secondary":window}}]);

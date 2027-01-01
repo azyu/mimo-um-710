@@ -72,7 +72,7 @@ NSDictionary *parseDashboardConfig(NSDictionary *input, NSError **error) {
     NSNumber *showEvents = calendar[@"showEvents"] ?: @NO;
     if (![showEvents isKindOfClass:NSNumber.class] || CFGetTypeID((__bridge CFTypeRef)showEvents) != CFBooleanGetTypeID())
         return invalid(error, @"calendar.showEvents must be a boolean");
-    NSArray *widgets = @[@"clock-weather",@"agents",@"system",@"news",@"codex",
+    NSArray *widgets = @[@"clock-weather",@"agents",@"system",@"news",@"geeknews",@"codex",
                          @"now-playing",@"weather-daily",@"weather-weekly",@"calendar"];
     NSString *category = news[@"category"] ?: @"top";
     if (![@[@"top",@"nation",@"world",@"business",@"technology",@"science",@"sports"] containsObject:category])

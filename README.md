@@ -146,6 +146,9 @@ The app starts collection when you enable live preview or USB output. The CLI st
 | `system` | [macmon](https://github.com/vladkens/macmon) reports frequency-adjusted CPU and GPU usage, used RAM, system power and average CPU temperature (`TEMP`, °C). Graphs show up to 30 samples. Only the power scale adjusts to recent peaks. |
 | `codex` | `codexbar` checks 5-hour and weekly usage and reset times every 5 minutes. |
 | `news` | [Google News Korea](https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko) supplies headlines in Korean. The app fits the page to the tile. If a refresh fails, Mimo keeps the last successful feed in memory. |
+| `geeknews` | Shows titles from the [GeekNews feed](https://news.hada.io/rss/news) in newest-first order. Open [geeknews.json](geeknews.json) in the app to see both news widgets side by side. |
+
+Both news widgets use `news.limit`, `news.refresh` and `news.rotate`. Each advances its own page while visible. `news.category` applies to Google News.
 
 **Permissions.** Click the sliders button at the bottom left to open data settings. The first section lists Music automation and full access to calendars, in that order.
 

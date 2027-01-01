@@ -31,7 +31,7 @@ struct WidgetView: View {
     let page: Int
 
     private var side: CGFloat { min(24, max(8, CGFloat(tile.width) * 0.04)) }
-    private var inset: CGFloat { min(widget == .news ? 8 : 15, CGFloat(tile.height) * 0.08) }
+    private var inset: CGFloat { min(widget == .news || widget == .geekNews ? 8 : 15, CGFloat(tile.height) * 0.08) }
     private var w: CGFloat { CGFloat(tile.width) - 2 * side }
     private var h: CGFloat { CGFloat(tile.height) - 2 * inset }
     private var scale: CGFloat { CGFloat(tile.textScale) / 100 }
@@ -53,8 +53,8 @@ struct WidgetView: View {
             values = [snapshot["orca"], snapshot["rex"]]
         case .system:
             values = [settings.metrics, snapshot["metrics"]]
-        case .news:
-            values = [page, snapshot["news"]]
+        case .news, .geekNews:
+            values = [page, snapshot[widget.rawValue]]
         case .codex:
             values = [snapshot["codex"]]
         case .nowPlaying:
@@ -73,7 +73,7 @@ struct WidgetView: View {
             case .clock: clock
             case .agents: agents
             case .system: system
-            case .news: news
+            case .news, .geekNews: news
             case .codex: codex
             case .nowPlaying: nowPlaying
             case .daily: forecast(weekly: false)
@@ -565,7 +565,7 @@ struct WidgetView: View {
     }
 
     @ViewBuilder private var news: some View {
-        let items = snapshot["news"] as? [[String: String]]
+        let items = snapshot[widget.rawValue] as? [[String: String]]
         if let items, !items.isEmpty {
             let size = min(24, max(14, w * 0.053))
             let rows = min(items.count, 5, max(1, Int(h / (size * 1.4 * scale))))
@@ -575,7 +575,7 @@ struct WidgetView: View {
                 ForEach(0..<rows, id: \.self) { row in
                     let item = items[(page * rows + row) % items.count]
                     let title = item["title"] ?? "—"
-                    let source = w >= 255 ? item["source"] ?? "" : ""
+                    let source = widget == .news && w >= 255 ? item["source"] ?? "" : ""
                     let publisher = Text(source.isEmpty ? "" : "\u{00A0}[\(source)]")
                         .font(font(size * 0.77)).foregroundStyle(tint ?? seafoam)
                     Text("\(title)\(publisher)")

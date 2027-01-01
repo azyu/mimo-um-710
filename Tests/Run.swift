@@ -22,7 +22,9 @@ struct MimoTests {
         precondition(fiveWidgets.preset == .custom && fiveWidgets.focusOnWait)
         precondition(daily.preset == .grid && !daily.settings.showEvents && daily.collectors["showEvents"] as? Bool == false)
         precondition(daily.tiles.map(\.widgets) == [[.nowPlaying], [.daily], [.calendar], [.weekly]])
-        precondition(Set((fiveWidgets.tiles + daily.tiles).flatMap(\.widgets)) == Set(Widget.allCases))
+        let feeds = try DashboardLayout(data: Data(contentsOf: URL(fileURLWithPath: "geeknews.json")))
+        precondition(feeds.tiles.suffix(2).map(\.widgets) == [[.news], [.geekNews]])
+        precondition(Set((fiveWidgets.tiles + daily.tiles + feeds.tiles).flatMap(\.widgets)) == Set(Widget.allCases))
         try checkDaily(daily, date: Date())
         try checkStudio(example: fiveWidgets)
         let sample = DashboardScreen.sample
@@ -36,8 +38,8 @@ struct MimoTests {
         let resumed = clock.state(for: layout, snapshot: sample, seconds: 14)
         precondition(normal.widgets[1] == .news && normal.remaining == 20)
         precondition(attention.widgets[1] == .agents && attention.priority)
-        precondition(resumed.widgets[1] == .news && resumed.page == 0)
-        precondition(clock.state(for: layout, snapshot: sample, seconds: 19).page == 1)
+        precondition(resumed.widgets[1] == .news && resumed.pages[.news] == 0)
+        precondition(clock.state(for: layout, snapshot: sample, seconds: 19).pages[.news] == 1)
         layout.prioritizeWaiting = false
         precondition(clock.state(for: layout, snapshot: waiting, seconds: 40).widgets[1] == .news)
 

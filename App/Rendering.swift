@@ -12,7 +12,7 @@ extension DashboardLayout {
     func outputLayout(snapshot: [String: Any]) -> Self {
         guard focusOnWait, hasWaitingAgents(snapshot) else { return self }
         var output = self
-        let order: [Widget] = [.agents, .clock, .system, .codex, .news, .nowPlaying, .daily, .weekly, .calendar]
+        let order: [Widget] = [.agents, .clock, .system, .codex, .news, .geekNews, .nowPlaying, .daily, .weekly, .calendar]
         let frames = Self.frames(.focus)
         output.tiles = []
         for widget in order {
@@ -36,25 +36,31 @@ extension DashboardLayout {
 struct Playback {
     private var start = ProcessInfo.processInfo.systemUptime
     private var last = 0
-    private var reading = false
-    private var newsSeconds = 0
+    private var reading = Set<Widget>()
+    private var newsSeconds = [Widget.news: 0, .geekNews: 0]
 
     struct State {
         let widgets: [Widget]
-        let page, remaining: Int
+        let pages: [Widget: Int]
+        let remaining: Int
         let priority: Bool
     }
 
     mutating func state(for layout: DashboardLayout, snapshot: [String: Any], seconds: Int? = nil) -> State {
         let elapsed = seconds ?? max(0, Int(ProcessInfo.processInfo.systemUptime - start))
-        if elapsed < last { newsSeconds = 0 }
-        else if reading { newsSeconds += elapsed - last }
+        if elapsed < last { newsSeconds = newsSeconds.mapValues { _ in 0 } }
+        else {
+            for feed in reading { newsSeconds[feed, default: 0] += elapsed - last }
+        }
         last = elapsed
         let waiting = layout.hasWaitingAgents(snapshot)
         let interval = layout.settings.rotate
         let widgets = layout.tiles.map { $0.visible(at: elapsed, rotate: interval, waiting: waiting) }
-        reading = widgets.contains(.news) && (snapshot["news"] as? [[String: String]])?.isEmpty == false
-        return State(widgets: widgets, page: newsSeconds / layout.settings.articleSeconds,
+        reading = Set(newsSeconds.keys.filter {
+            widgets.contains($0) && (snapshot[$0.rawValue] as? [[String: String]])?.isEmpty == false
+        })
+        let duration = layout.settings.articleSeconds
+        return State(widgets: widgets, pages: newsSeconds.mapValues { $0 / duration },
                      remaining: interval - elapsed % interval, priority: waiting)
     }
 }
@@ -70,7 +76,7 @@ struct DashboardScreen: View {
 
     fileprivate func widget(at i: Int) -> WidgetView {
         WidgetView(widget: state.widgets[i], tile: layout.tiles[i], settings: layout.settings,
-                   snapshot: snapshot, date: date, page: state.page)
+                   snapshot: snapshot, date: date, page: state.pages[state.widgets[i], default: 0])
     }
 
     fileprivate func tileView(at i: Int) -> some View {
@@ -170,6 +176,14 @@ struct DashboardScreen: View {
             "rex": [4, 8, 16], "metrics": metrics,
             "codex": [300: ["used": 31.0, "reset": Date().addingTimeInterval(7800)],
                       10080: ["used": 68.0, "reset": Date().addingTimeInterval(190800)]],
+            "geeknews": [
+                ["title": "사티아 나델라 - AI 시대는 그 시대를 살아가는 사람들에게도 황금기일까?"],
+                ["title": "작은 언어 모델을 노트북에서 실행하는 방법"],
+                ["title": "브라우저는 한글을 어떻게 화면에 그릴까?"],
+                ["title": "오픈소스 프로젝트의 첫 기여자를 위한 안내서"],
+                ["title": "오래된 모니터로 나만의 대시보드 만들기"],
+                ["title": "키보드로만 사용하는 작은 코드 편집기"]
+            ],
             "news": [
                 ["title": "서울의 아침을 여는 한강 자전거 길", "source": "생활"],
                 ["title": "밤하늘을 올려다볼 시간, 이달의 별자리", "source": "과학"],

@@ -115,4 +115,16 @@ func checkIncrementalRendering() {
     }, "The publisher should follow a short title in the left half of the tile")
     let long = String(repeating: "전국 주요 도로 교통 상황 ", count: 5)
     precondition(headlines(long) != headlines(long, source: "한국일보"), "Truncation hid the publisher")
+
+    let title = "사티아 나델라 - AI 시대는 그 시대를 살아가는 사람들에게도 황금기일까?"
+    let titleOnly = headlines(title, source: "")
+    layout.tiles[0].widgets = [.geekNews]
+    snapshot["geeknews"] = Array(repeating: ["title": title, "source": "GeekNews"], count: 5)
+    snapshot["news"] = nil
+    let geek = check(0)
+    precondition(renderer.rgba() == titleOnly, "GeekNews should show the title without a publisher")
+    snapshot["news"] = DashboardScreen.sample["news"]
+    precondition(check(1) === geek, "Google News invalidated a GeekNews tile")
+    snapshot["geeknews"] = DashboardScreen.sample["geeknews"]
+    precondition(check(2) !== geek, "GeekNews titles did not refresh")
 }

@@ -151,6 +151,9 @@ CLI는 3단 배치만 지원합니다. 자유 배치 예시 [compact.json](compa
 | `system` | [macmon](https://github.com/vladkens/macmon)이 CPU·GPU 사용률, RAM 사용량, 시스템 전력, CPU 평균 온도(`TEMP`, °C)를 제공합니다. CPU·GPU 사용률에는 동작 클럭을 반영합니다. 그래프는 최근 측정값을 최대 30개까지 표시합니다. 전력 눈금만 최근 최댓값에 맞춰 바뀝니다. |
 | `codex` | `codexbar`가 5분마다 5시간·주간 사용량과 초기화 시각을 확인합니다. |
 | `news` | [Google 뉴스 한국판](https://news.google.com/rss?hl=ko&gl=KR&ceid=KR:ko)에서 기사 제목을 가져옵니다. 앱은 영역 크기에 맞춰 기사 수를 조절합니다. 새로고침에 실패하면 마지막으로 받은 기사 목록을 메모리에 유지합니다. |
+| `geeknews` | [GeekNews 피드](https://news.hada.io/rss/news)에서 글 제목만 최신순으로 표시합니다. 앱에서 [geeknews.json](geeknews.json)을 열면 두 뉴스 위젯을 나란히 볼 수 있습니다. |
+
+두 뉴스 위젯은 기사 수(`news.limit`), 새로고침 간격(`news.refresh`), 페이지 전환 간격(`news.rotate`)을 공유합니다. 각 위젯은 화면에 보이는 시간에 따라 페이지를 넘깁니다. `news.category`는 Google 뉴스에만 적용합니다.
 
 **데이터 설정 → 권한 관리**에서 **음악 앱 자동화**와 **캘린더 전체 접근** 상태를 확인하세요. 편집 중인 배치에 해당 위젯이 없으면 Mimo는 해당 권한을 **사용 안 함**으로 표시합니다. **다가오는 일정 표시**를 끄면 캘린더 권한도 **사용 안 함**으로 표시합니다.
 

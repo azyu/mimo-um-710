@@ -1,7 +1,7 @@
 import Foundation
 
 enum Widget: String, CaseIterable, Codable {
-    case clock = "clock-weather", agents, system, news, codex
+    case clock = "clock-weather", agents, system, news, geekNews = "geeknews", codex
     case nowPlaying = "now-playing", daily = "weather-daily", weekly = "weather-weekly", calendar
 
     var title: String {
@@ -10,6 +10,7 @@ enum Widget: String, CaseIterable, Codable {
         case .agents: "에이전트"
         case .system: "시스템"
         case .news: "뉴스"
+        case .geekNews: "GeekNews"
         case .codex: "Codex"
         case .nowPlaying: "지금 재생 중"
         case .daily: "일간 날씨"
@@ -24,6 +25,7 @@ enum Widget: String, CaseIterable, Codable {
         case .agents: "person.2"
         case .system: "waveform.path.ecg"
         case .news: "newspaper"
+        case .geekNews: "chevron.left.forwardslash.chevron.right"
         case .codex: "terminal"
         case .nowPlaying: "music.note"
         case .daily: "sun.max"

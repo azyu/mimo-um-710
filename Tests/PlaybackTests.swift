@@ -28,12 +28,12 @@ func checkPlayback() {
     }
     precondition(state(at: 0, idle).widgets[1] == .news)
     precondition(state(at: 4, waiting).priority)
-    precondition(state(at: 32, waiting).page == 0)
+    precondition(state(at: 32, waiting).pages[.news] == 0)
     let resumed = state(at: 34, idle)
     precondition(!resumed.priority && resumed.widgets[1] == .agents && resumed.remaining == 6)
     precondition(state(at: 40, idle).widgets[1] == .news)
-    precondition(state(at: 45, idle).page == 0 && state(at: 46, idle).page == 1)
-    precondition(state(at: 0, idle).page == 0)
+    precondition(state(at: 45, idle).pages[.news] == 0 && state(at: 46, idle).pages[.news] == 1)
+    precondition(state(at: 0, idle).pages[.news] == 0)
 
     layout.prioritizeWaiting = false
     precondition(layout.outputLayout(snapshot: waiting) == layout && !state(at: 1, waiting).priority)
@@ -51,17 +51,29 @@ func checkPlayback() {
     clock = Playback()
     var loading = waiting
     loading.removeValue(forKey: "news")
-    precondition(state(at: 2, loading).page == 0)
-    precondition(state(at: 32, waiting).page == 0)
-    precondition(state(at: 41, waiting).page == 0 && state(at: 42, waiting).page == 1)
+    precondition(state(at: 2, loading).pages[.news] == 0)
+    precondition(state(at: 32, waiting).pages[.news] == 0)
+    precondition(state(at: 41, waiting).pages[.news] == 0 && state(at: 42, waiting).pages[.news] == 1)
     layout.tiles[0].widgets = [.agents]
     let single = layout.outputLayout(snapshot: waiting)
     precondition(single.tiles.map(\.frame) == [CGRect(x: 0, y: 0, width: 800, height: 480)])
     layout.tiles[0].widgets = [.news]
     precondition(layout.outputLayout(snapshot: waiting) == layout && !state(at: 3, waiting).priority)
-    for widget in [Widget.nowPlaying, .daily, .weekly, .calendar] {
+    for widget in [Widget.nowPlaying, .daily, .weekly, .calendar, .geekNews] {
         layout.tiles[0].widgets = [.agents, widget]
         precondition(state(at: 20, idle).widgets == [widget])
         precondition(state(at: 21, waiting).widgets == [.agents, widget])
     }
+
+    clock = Playback()
+    layout.tiles[0].widgets = [.news, .geekNews]
+    layout.settings.rotate = 15
+    precondition(state(at: 0, idle).widgets == [.news])
+    let next = state(at: 15, idle)
+    precondition(next.widgets == [.geekNews] && next.pages[.news] == 1 && next.pages[.geekNews] == 0)
+    precondition(state(at: 24, idle).pages[.geekNews] == 0)
+    precondition(state(at: 25, idle).pages[.geekNews] == 1)
+    let back = state(at: 30, idle)
+    precondition(back.widgets == [.news] && back.pages[.news] == 1)
+    precondition(state(at: 35, idle).pages[.news] == 2)
 }

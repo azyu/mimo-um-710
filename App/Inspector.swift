@@ -296,8 +296,8 @@ struct SourceSettings: View {
                         .font(.caption).foregroundStyle(.secondary)
                     NumberControl(title: "측정 간격", value: $settings.interval, range: 1...60, unit: "초")
                 }
-                Section("Google 뉴스") {
-                    Picker("분야", selection: $settings.category) {
+                Section("Google 뉴스 · GeekNews") {
+                    Picker("Google 뉴스 분야", selection: $settings.category) {
                         ForEach(["top", "nation", "world", "business", "technology", "science", "sports"], id: \.self) {
                             Text($0.capitalized).tag($0)
                         }
