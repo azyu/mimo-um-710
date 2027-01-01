@@ -826,21 +826,21 @@ static void drawNews(NSArray *items, NSUInteger page) {
         return;
     }
     NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
-    style.lineBreakMode = NSLineBreakByTruncatingTail;
+    style.lineBreakMode = NSLineBreakByTruncatingMiddle;
     NSDictionary *headline = @{NSFontAttributeName:[NSFont systemFontOfSize:24 weight:NSFontWeightSemibold],
                                NSForegroundColorAttributeName:color(ink), NSParagraphStyleAttributeName:style};
-    NSMutableParagraphStyle *right = [style mutableCopy];
-    right.alignment = NSTextAlignmentRight;
     NSDictionary *publisher = @{NSFontAttributeName:[NSFont systemFontOfSize:18 weight:NSFontWeightMedium],
-                                NSForegroundColorAttributeName:color(mint), NSParagraphStyleAttributeName:right};
+                                NSForegroundColorAttributeName:color(mint), NSParagraphStyleAttributeName:style};
     NSUInteger rows = MIN(5UL, items.count);
     for (NSUInteger row = 0; row < rows; row++) {
         NSDictionary *item = items[(page * rows + row) % items.count];
-        NSString *source = [item[@"source"] length] ? [NSString stringWithFormat:@"[%@]", item[@"source"]] : @"";
-        CGFloat width = MIN(180, ceil([source sizeWithAttributes:publisher].width) + 3);
+        NSMutableAttributedString *line = [[NSMutableAttributedString alloc] initWithString:item[@"title"] attributes:headline];
+        if ([item[@"source"] length]) {
+            NSString *source = [NSString stringWithFormat:@" [%@]", item[@"source"]];
+            [line appendAttributedString:[[NSAttributedString alloc] initWithString:source attributes:publisher]];
+        }
         int y = 193 - 18*(int)(rows-1) + 36*(int)row;
-        [source drawInRect:NSMakeRect(772-width, 480-y-33, width, 28) withAttributes:publisher];
-        [item[@"title"] drawInRect:NSMakeRect(28, 480-y-34, 744-width-16, 34) withAttributes:headline];
+        [line drawInRect:NSMakeRect(28, 480-y-34, 744, 34)];
     }
 }
 
@@ -937,6 +937,14 @@ void testDashboard(void) {
     drawMusic(@{@"state":@"paused", @"title":@"Short", @"position":@30, @"duration":@60}, now, 0, 40);
     const uint8_t *progress = bitmap.bitmapData + 34 * bitmap.bytesPerRow + 120 * 4;
     assert(progress[0] == 255 && progress[1] == 255 && progress[2] == 255);
+    bar(0, 180, 800, 60, 0x090e16);
+    drawNews(@[@{@"title":@"속보", @"source":@"서울신문"}], 0);
+    BOOL inlineSource = NO;
+    for (int y = 193; y < 227; y++) for (int x = 28; x < 200; x++) {
+        const uint8_t *pixel = bitmap.bitmapData + y * bitmap.bytesPerRow + x * 4;
+        if (pixel[0] < 130 && pixel[1] > 180) inlineSource = YES;
+    }
+    assert(inlineSource);
     [NSGraphicsContext restoreGraphicsState];
     NSDictionary *empty = @{@"slots":@[]};
     startDashboard(empty);

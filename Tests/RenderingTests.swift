@@ -92,4 +92,27 @@ func checkIncrementalRendering() {
                     Tile(x: 0, y: 0, width: 400, height: 240, widgets: [.calendar])]
     let covered = check(6)
     precondition(check(7) === covered, "A fully covered clock invalidated the frame")
+
+    layout.tiles = [Tile(x: 0, y: 0, width: 400, height: 320, widgets: [.news])]
+    func headlines(_ title: String, source: String = "서울신문") -> Data {
+        let article = ["title": title, "source": source]
+        snapshot["news"] = Array(repeating: article, count: 5)
+        check(0)
+        return renderer.rgba()!
+    }
+    let prefix = "한강 자전거길 정비 마무리, 주말부터 전 구간 "
+    let open = headlines(prefix + "개방"), closed = headlines(prefix + "통제")
+    let rowBytes = layout.tiles[0].height / 5 * 800 * 4
+    for row in 0..<5 {
+        let end = (row + 1) * rowBytes
+        let secondLine = (end - rowBytes / 2)..<end
+        precondition(open[secondLine] != closed[secondLine], "News row \(row) lost its second line")
+    }
+    let short = headlines("속보"), otherSource = headlines("속보", source: "한국일보")
+    precondition((0..<64).contains { y in
+        let leftHalf = y * 3200..<(y * 3200 + 200 * 4)
+        return short[leftHalf] != otherSource[leftHalf]
+    }, "The publisher should follow a short title in the left half of the tile")
+    let long = String(repeating: "전국 주요 도로 교통 상황 ", count: 5)
+    precondition(headlines(long) != headlines(long, source: "한국일보"), "Truncation hid the publisher")
 }

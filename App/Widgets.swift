@@ -31,7 +31,7 @@ struct WidgetView: View {
     let page: Int
 
     private var side: CGFloat { min(24, max(8, CGFloat(tile.width) * 0.04)) }
-    private var inset: CGFloat { min(15, CGFloat(tile.height) * 0.08) }
+    private var inset: CGFloat { min(widget == .news ? 8 : 15, CGFloat(tile.height) * 0.08) }
     private var w: CGFloat { CGFloat(tile.width) - 2 * side }
     private var h: CGFloat { CGFloat(tile.height) - 2 * inset }
     private var scale: CGFloat { CGFloat(tile.textScale) / 100 }
@@ -574,16 +574,16 @@ struct WidgetView: View {
             VStack(spacing: 0) {
                 ForEach(0..<rows, id: \.self) { row in
                     let item = items[(page * rows + row) % items.count]
-                    HStack(spacing: 8) {
-                        Text(item["title"] ?? "—").font(font(size)).minimumScaleFactor(1)
-                            .foregroundStyle(w < 255 ? tint ?? ink : ink)
-                            .lineLimit(wrap ? 2 : 1).frame(maxWidth: .infinity, alignment: .leading)
-                        if let source = item["source"], !source.isEmpty, w >= 255 {
-                            Text(source).font(font(size * 0.77)).foregroundStyle(tint ?? seafoam)
-                                .frame(maxWidth: min(160, w * 0.23), alignment: .trailing)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                    }.frame(height: min(wrap ? 86 : 54, rowHeight))
+                    let title = item["title"] ?? "—"
+                    let source = w >= 255 ? item["source"] ?? "" : ""
+                    let publisher = Text(source.isEmpty ? "" : "\u{00A0}[\(source)]")
+                        .font(font(size * 0.77)).foregroundStyle(tint ?? seafoam)
+                    Text("\(title)\(publisher)")
+                        .font(font(size)).minimumScaleFactor(1)
+                        .foregroundStyle(w < 255 ? tint ?? ink : ink)
+                        .lineLimit(wrap ? 2 : 1).truncationMode(source.isEmpty ? .tail : .middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(height: min(wrap ? 86 : 54, rowHeight))
                 }
             }
         } else {
